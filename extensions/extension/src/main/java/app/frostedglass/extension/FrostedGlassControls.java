@@ -1,0 +1,492 @@
+package app.frostedglass.extension;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.SystemClock;
+import android.util.TypedValue;
+import android.view.ActionMode;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.SearchEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+
+/**
+ * In-app floating glass pill, 3-finger tap trigger, and live controls dialog.
+ * Zero external dependencies and zero extra permissions required.
+ */
+final class FrostedGlassControls {
+
+    static final Object CONTROLS_VIEW_TAG = new Object();
+    private static long lastDialogOpenMs = 0L;
+
+    private FrostedGlassControls() {
+    }
+
+    static void attachToActivity(Activity activity, View decorView, Runnable onSettingsChanged) {
+        if (activity == null || !(decorView instanceof ViewGroup)) {
+            return;
+        }
+        installThreeFingerTrigger(activity, onSettingsChanged);
+        syncFloatingButton(activity, (ViewGroup) decorView, onSettingsChanged);
+    }
+
+    static void syncFloatingButton(Activity activity, ViewGroup decorView, Runnable onSettingsChanged) {
+        try {
+            View existing = findFloatingButton(decorView);
+            boolean shouldShow = FrostedGlassPrefs.isShowFloatingButton(activity);
+
+            if (!shouldShow) {
+                if (existing != null) {
+                    decorView.removeView(existing);
+                }
+                return;
+            }
+
+            if (existing != null) {
+                existing.bringToFront();
+                return;
+            }
+
+            float density = activity.getResources().getDisplayMetrics().density;
+            int sizePx = Math.round(38f * density);
+            int marginEndPx = Math.round(8f * density);
+            int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
+            int topMargin = Math.round(screenHeight * FrostedGlassPrefs.getButtonYFraction(activity));
+
+            TextView pill = new TextView(activity);
+            pill.setTag(CONTROLS_VIEW_TAG);
+            pill.setText("\u2726");
+            pill.setTextColor(0xE6FFFFFF);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            pill.setGravity(Gravity.CENTER);
+            pill.setElevation(12f * density);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(0x66161B26);
+            bg.setStroke(Math.max(1, Math.round(1f * density)), 0x66FFFFFF);
+            pill.setBackground(bg);
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(sizePx, sizePx);
+            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.topMargin = topMargin;
+            lp.rightMargin = marginEndPx;
+            pill.setLayoutParams(lp);
+
+            final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+            pill.setOnTouchListener(new View.OnTouchListener() {
+                private float downRawY;
+                private int startTopMargin;
+                private boolean dragged;
+
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) v.getLayoutParams();
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downRawY = event.getRawY();
+                            startTopMargin = params.topMargin;
+                            dragged = false;
+                            return true;
+                        case MotionEvent.ACTION_MOVE:
+                            float dy = event.getRawY() - downRawY;
+                            if (Math.abs(dy) > touchSlop) {
+                                dragged = true;
+                            }
+                            if (dragged) {
+                                int maxTop = Math.max(sizePx, decorView.getHeight() - sizePx - Math.round(24f * density));
+                                int newTop = Math.max(Math.round(36f * density), Math.min(maxTop, Math.round(startTopMargin + dy)));
+                                params.topMargin = newTop;
+                                v.setLayoutParams(params);
+                            }
+                            return true;
+                        case MotionEvent.ACTION_UP:
+                            if (dragged) {
+                                int totalH = Math.max(1, decorView.getHeight());
+                                FrostedGlassPrefs.setButtonYFraction(activity, params.topMargin / (float) totalH);
+                            } else {
+                                showDialog(activity, onSettingsChanged);
+                            }
+                            return true;
+                        default:
+                            return false;
+                    }
+                }
+            });
+
+            decorView.addView(pill);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static View findFloatingButton(ViewGroup decorView) {
+        for (int i = decorView.getChildCount() - 1; i >= 0; i--) {
+            View child = decorView.getChildAt(i);
+            if (child != null && child.getTag() == CONTROLS_VIEW_TAG) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private static void installThreeFingerTrigger(Activity activity, Runnable onSettingsChanged) {
+        try {
+            Window window = activity.getWindow();
+            if (window == null) {
+                return;
+            }
+            Window.Callback current = window.getCallback();
+            if (current == null || current instanceof GestureWindowCallback) {
+                return;
+            }
+            window.setCallback(new GestureWindowCallback(current, activity, onSettingsChanged));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void showDialog(Activity activity, Runnable onSettingsChanged) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (now - lastDialogOpenMs < 500L) {
+            return;
+        }
+        lastDialogOpenMs = now;
+
+        try {
+            float density = activity.getResources().getDisplayMetrics().density;
+            int pad = Math.round(18f * density);
+            int smallGap = Math.round(10f * density);
+
+            ScrollView scroll = new ScrollView(activity);
+            LinearLayout root = new LinearLayout(activity);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(pad, Math.round(12f * density), pad, Math.round(8f * density));
+            scroll.addView(root);
+
+            // 1. Enable switch
+            Switch enableSwitch = new Switch(activity);
+            enableSwitch.setText("Enable frosted glass");
+            enableSwitch.setChecked(FrostedGlassPrefs.isEnabled(activity));
+            enableSwitch.setPadding(0, smallGap / 2, 0, smallGap);
+            enableSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                FrostedGlassPrefs.setEnabled(activity, checked);
+                onSettingsChanged.run();
+            });
+            root.addView(enableSwitch);
+
+            // 2. Blur level slider (0 - 160 px)
+            int initialBlur = FrostedGlassPrefs.getBlurRadius(activity);
+            TextView blurLabel = new TextView(activity);
+            blurLabel.setText("Blur level: " + initialBlur + " px");
+            blurLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            blurLabel.setPadding(0, smallGap, 0, Math.round(4f * density));
+            root.addView(blurLabel);
+
+            SeekBar blurSeek = new SeekBar(activity);
+            blurSeek.setMax(FrostedGlassPrefs.MAX_BLUR_RADIUS);
+            blurSeek.setProgress(initialBlur);
+            blurSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    blurLabel.setText("Blur level: " + progress + " px");
+                    if (fromUser) {
+                        FrostedGlassPrefs.setBlurRadius(activity, progress);
+                        onSettingsChanged.run();
+                    }
+                }
+
+                @Override
+                public void onStartTrackingTouch(SeekBar seekBar) {
+                }
+
+                @Override
+                public void onStopTrackingTouch(SeekBar seekBar) {
+                }
+            });
+            root.addView(blurSeek);
+
+            // 3. Surface opacity slider (0 - 100%)
+            int initialOpacity = FrostedGlassPrefs.getOpacityPercent(activity);
+            TextView opacityLabel = new TextView(activity);
+            opacityLabel.setText("Surface opacity: " + initialOpacity + "%");
+            opacityLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            opacityLabel.setPadding(0, smallGap, 0, Math.round(4f * density));
+            root.addView(opacityLabel);
+
+            SeekBar opacitySeek = new SeekBar(activity);
+            opacitySeek.setMax(100);
+            opacitySeek.setProgress(initialOpacity);
+            opacitySeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    opacityLabel.setText("Surface opacity: " + progress + "%");
+                    if (fromUser) {
+                        FrostedGlassPrefs.setOpacityPercent(activity, progress);
+                        onSettingsChanged.run();
+                    }
+                }
+
+                @Override
+                public void onStartTrackingTouch(SeekBar seekBar) {
+                }
+
+                @Override
+                public void onStopTrackingTouch(SeekBar seekBar) {
+                }
+            });
+            root.addView(opacitySeek);
+
+            // 4. Glass tint swatches
+            TextView tintLabel = new TextView(activity);
+            tintLabel.setText("Glass tint");
+            tintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            tintLabel.setPadding(0, smallGap, 0, Math.round(6f * density));
+            root.addView(tintLabel);
+
+            LinearLayout swatchRow = new LinearLayout(activity);
+            swatchRow.setOrientation(LinearLayout.HORIZONTAL);
+            swatchRow.setGravity(Gravity.CENTER_VERTICAL);
+            root.addView(swatchRow);
+
+            final View[] swatchViews = new View[FrostedGlassPrefs.TINT_COLORS.length];
+            final Runnable refreshSwatches = () -> {
+                int selected = FrostedGlassPrefs.getTintColor(activity);
+                for (int i = 0; i < swatchViews.length; i++) {
+                    int color = FrostedGlassPrefs.TINT_COLORS[i];
+                    GradientDrawable gd = new GradientDrawable();
+                    gd.setShape(GradientDrawable.OVAL);
+                    // Boost preview alpha slightly so swatch color is clearly visible in picker.
+                    int previewColor = (color == 0) ? 0x22FFFFFF : ((0xCC << 24) | (color & 0x00FFFFFF));
+                    gd.setColor(previewColor);
+                    boolean isSelected = (color == selected);
+                    gd.setStroke(
+                            Math.round((isSelected ? 2.5f : 1f) * density),
+                            isSelected ? 0xFF64B5F6 : 0x66FFFFFF
+                    );
+                    swatchViews[i].setBackground(gd);
+                }
+            };
+
+            int swatchSize = Math.round(32f * density);
+            int swatchMargin = Math.round(6f * density);
+            for (int i = 0; i < FrostedGlassPrefs.TINT_COLORS.length; i++) {
+                final int color = FrostedGlassPrefs.TINT_COLORS[i];
+                View swatch = new View(activity);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(swatchSize, swatchSize);
+                slp.setMargins(0, 0, swatchMargin, 0);
+                swatch.setLayoutParams(slp);
+                swatch.setContentDescription(FrostedGlassPrefs.TINT_NAMES[i]);
+                swatch.setOnClickListener(v -> {
+                    FrostedGlassPrefs.setTintColor(activity, color);
+                    refreshSwatches.run();
+                    onSettingsChanged.run();
+                });
+                swatchViews[i] = swatch;
+                swatchRow.addView(swatch);
+            }
+            refreshSwatches.run();
+
+            // 5. Show wallpaper switch
+            Switch wallpaperSwitch = new Switch(activity);
+            wallpaperSwitch.setText("Show wallpaper behind app");
+            wallpaperSwitch.setChecked(FrostedGlassPrefs.isShowWallpaper(activity));
+            wallpaperSwitch.setPadding(0, smallGap, 0, smallGap / 2);
+            wallpaperSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                FrostedGlassPrefs.setShowWallpaper(activity, checked);
+                onSettingsChanged.run();
+            });
+            root.addView(wallpaperSwitch);
+
+            // 6. Floating button switch
+            Switch pillSwitch = new Switch(activity);
+            pillSwitch.setText("Show floating controls button");
+            pillSwitch.setChecked(FrostedGlassPrefs.isShowFloatingButton(activity));
+            pillSwitch.setPadding(0, smallGap / 2, 0, Math.round(4f * density));
+            pillSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                FrostedGlassPrefs.setShowFloatingButton(activity, checked);
+                onSettingsChanged.run();
+            });
+            root.addView(pillSwitch);
+
+            TextView hint = new TextView(activity);
+            hint.setText("Tip: 3-finger tap anywhere to reopen controls if the button is hidden.");
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            hint.setAlpha(0.75f);
+            hint.setPadding(0, Math.round(2f * density), 0, smallGap / 2);
+            root.addView(hint);
+
+            AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Frosted Glass Controls")
+                    .setView(scroll)
+                    .setPositiveButton("Done", null)
+                    .setNeutralButton("Reset", (d, which) -> {
+                        FrostedGlassPrefs.reset(activity);
+                        onSettingsChanged.run();
+                    })
+                    .create();
+
+            dialog.show();
+
+            // Keep dialog dim light so you can see the live frosted glass change behind it!
+            Window dialogWindow = dialog.getWindow();
+            if (dialogWindow != null) {
+                dialogWindow.setDimAmount(0.15f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class GestureWindowCallback implements Window.Callback {
+        private final Window.Callback delegate;
+        private final Activity activity;
+        private final Runnable onSettingsChanged;
+
+        GestureWindowCallback(Window.Callback delegate, Activity activity, Runnable onSettingsChanged) {
+            this.delegate = delegate;
+            this.activity = activity;
+            this.onSettingsChanged = onSettingsChanged;
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent event) {
+            try {
+                if (event != null
+                        && event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
+                        && event.getPointerCount() == 3) {
+                    showDialog(activity, onSettingsChanged);
+                }
+            } catch (Throwable ignored) {
+            }
+            return delegate.dispatchTouchEvent(event);
+        }
+
+        @Override
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            return delegate.dispatchKeyEvent(event);
+        }
+
+        @Override
+        public boolean dispatchKeyShortcutEvent(KeyEvent event) {
+            return delegate.dispatchKeyShortcutEvent(event);
+        }
+
+        @Override
+        public boolean dispatchTrackballEvent(MotionEvent event) {
+            return delegate.dispatchTrackballEvent(event);
+        }
+
+        @Override
+        public boolean dispatchGenericMotionEvent(MotionEvent event) {
+            return delegate.dispatchGenericMotionEvent(event);
+        }
+
+        @Override
+        public boolean dispatchPopulateAccessibilityEvent(AccessibilityEvent event) {
+            return delegate.dispatchPopulateAccessibilityEvent(event);
+        }
+
+        @Override
+        public View onCreatePanelView(int featureId) {
+            return delegate.onCreatePanelView(featureId);
+        }
+
+        @Override
+        public boolean onCreatePanelMenu(int featureId, Menu menu) {
+            return delegate.onCreatePanelMenu(featureId, menu);
+        }
+
+        @Override
+        public boolean onPreparePanel(int featureId, View view, Menu menu) {
+            return delegate.onPreparePanel(featureId, view, menu);
+        }
+
+        @Override
+        public boolean onMenuOpened(int featureId, Menu menu) {
+            return delegate.onMenuOpened(featureId, menu);
+        }
+
+        @Override
+        public boolean onMenuItemSelected(int featureId, MenuItem item) {
+            return delegate.onMenuItemSelected(featureId, item);
+        }
+
+        @Override
+        public void onWindowAttributesChanged(WindowManager.LayoutParams attrs) {
+            delegate.onWindowAttributesChanged(attrs);
+        }
+
+        @Override
+        public void onContentChanged() {
+            delegate.onContentChanged();
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasFocus) {
+            delegate.onWindowFocusChanged(hasFocus);
+        }
+
+        @Override
+        public void onAttachedToWindow() {
+            delegate.onAttachedToWindow();
+        }
+
+        @Override
+        public void onDetachedFromWindow() {
+            delegate.onDetachedFromWindow();
+        }
+
+        @Override
+        public void onPanelClosed(int featureId, Menu menu) {
+            delegate.onPanelClosed(featureId, menu);
+        }
+
+        @Override
+        public boolean onSearchRequested() {
+            return delegate.onSearchRequested();
+        }
+
+        @Override
+        public boolean onSearchRequested(SearchEvent searchEvent) {
+            return delegate.onSearchRequested(searchEvent);
+        }
+
+        @Override
+        public ActionMode onWindowStartingActionMode(ActionMode.Callback callback) {
+            return delegate.onWindowStartingActionMode(callback);
+        }
+
+        @Override
+        public ActionMode onWindowStartingActionMode(ActionMode.Callback callback, int type) {
+            return delegate.onWindowStartingActionMode(callback, type);
+        }
+
+        @Override
+        public void onActionModeStarted(ActionMode mode) {
+            delegate.onActionModeStarted(mode);
+        }
+
+        @Override
+        public void onActionModeFinished(ActionMode mode) {
+            delegate.onActionModeFinished(mode);
+        }
+    }
+}
