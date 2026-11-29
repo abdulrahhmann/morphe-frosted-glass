@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.1.0...v1.2.0) (2026-11-29)
+
+### ✨ New Features
+
+* add live in-app frosted glass controls dialog and floating button ([8f48b6f](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/8f48b6fe2c8f0e59ed1c3a410ef1c4d8811edfd3))
+
 ## [1.1.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.0.0...v1.1.0) (2026-11-29)
 
 ### ✨ New Features

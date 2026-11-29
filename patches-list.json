@@ -1,72 +1,14 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "patches": [
     {
       "name": "Universal frosted glass",
-      "description": "Applies a real-time Android 12+ compositor frosted glass blur effect (BackgroundBlurDrawable) to any Android app.",
+      "description": "Applies a real-time Android 12+ compositor frosted glass effect with live in-app controls (floating glass button + 3-finger tap).",
       "default": false,
       "category": null,
       "compatiblePackages": null,
-      "options": [
-        {
-          "key": "blurLevel",
-          "title": "Blur level (0-160 px)",
-          "description": "Controls the real-time frosted glass blur intensity in pixels on Android 12+ (API 31+). Pick a preset or enter any custom value from 0 to 160.",
-          "required": true,
-          "type": "kotlin.Int",
-          "default": 40,
-          "values": {
-            "Off (0px - translucent only)": 0,
-            "Light (20px)": 20,
-            "Medium (40px)": 40,
-            "Strong (70px)": 70,
-            "Heavy (110px)": 110,
-            "Ultra (160px)": 160
-          }
-        },
-        {
-          "key": "opacityPercent",
-          "title": "Surface opacity (0-100%)",
-          "description": "Opacity of opaque app backgrounds so the blurred backdrop shows through. Lower values (15-30%) look most like frosted glass.",
-          "required": true,
-          "type": "kotlin.Int",
-          "default": 25,
-          "values": {
-            "Clear glass (10%)": 10,
-            "Frosted (25%)": 25,
-            "Balanced (40%)": 40,
-            "Tinted (60%)": 60,
-            "Subtle (80%)": 80,
-            "Window only (100%)": 100
-          }
-        },
-        {
-          "key": "glassTint",
-          "title": "Glass tint color",
-          "description": "Subtle translucent tint in #AARRGGBB hex format layered over the real-time blur.",
-          "required": true,
-          "type": "kotlin.String",
-          "default": "#3310141C",
-          "values": {
-            "Dark Frost (20%)": "#3310141C",
-            "Midnight Glass (35%)": "#59080A0F",
-            "Light Frost (25%)": "#40F2F5FA",
-            "Warm Smoke (25%)": "#401A1614",
-            "Ocean Ice (25%)": "#400B1C2C",
-            "Pure Clear (0%)": "#00000000"
-          }
-        },
-        {
-          "key": "showWallpaper",
-          "title": "Show wallpaper behind app",
-          "description": "Displays your home screen wallpaper blurred behind the app window.",
-          "required": true,
-          "type": "kotlin.Boolean",
-          "default": true,
-          "values": null
-        }
-      ]
+      "options": []
     }
   ]
 }
