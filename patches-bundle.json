@@ -1,7 +1,7 @@
 {
-    "created_at":  "2026-11-29T08:30:58",
-    "description":  "## [1.2.1](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.0...v1.2.1) (2026-11-29)\n\n### 🐛 Bug Fixes\n\n* eliminate window re-layout lag and extend frosted glass to top bar ([7ea830e](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/7ea830eeaf7e05d53399411028bba608ca947913))\n",
-    "download_url":  "https://github.com/abdulrahhmann/morphe-frosted-glass/releases/download/v1.2.1/patches-1.2.1.mpp",
+    "created_at":  "2026-11-29T08:43:20",
+    "description":  "## [1.2.2](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.1...v1.2.2) (2026-11-29)\n\n### 🐛 Bug Fixes\n\n* preserve blur across tab navigation and clear AppBarLayout status bar scrim ([eda12a1](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/eda12a1b9afe3b3ca8d5bac9eb776ed1f31e48e1))\n",
+    "download_url":  "https://github.com/abdulrahhmann/morphe-frosted-glass/releases/download/v1.2.2/patches-1.2.2.mpp",
     "signature_download_url":  "",
-    "version":  "1.2.1"
+    "version":  "1.2.2"
 }
