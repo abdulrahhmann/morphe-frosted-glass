@@ -184,7 +184,10 @@ public final class FrostedGlassManager {
                 && FrostedGlassWallpaper.getBlurredBackdropDrawable(
                         activity,
                         FrostedGlassPrefs.getBlurRadius(activity),
-                        FrostedGlassPrefs.getTintColor(activity)) != null;
+                        FrostedGlassPrefs.getTintColor(activity),
+                        FrostedGlassPrefs.getDimmerPercent(activity),
+                        FrostedGlassPrefs.isGrainEnabled(activity),
+                        FrostedGlassPrefs.isAutoAccent(activity)) != null;
         // Only make the Window translucent + FLAG_SHOW_WALLPAPER when we're using live compositor blur.
         // When using the pre-blurred Lock Screen wallpaper bitmap, an OPAQUE window gives 0% GPU lag!
         boolean needTranslucentWindow = enabled && !hasLockscreenBackdrop;
@@ -289,7 +292,7 @@ public final class FrostedGlassManager {
         int surfaceAlpha = Math.round(opacityPercent * 255f / 100f);
         float density = activity.getResources().getDisplayMetrics().density;
         int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
-        frostViewHierarchy(decor, surfaceAlpha, density, screenWidth);
+        frostViewHierarchy(decor, surfaceAlpha, density, screenWidth, FrostedGlassPrefs.isGlassBorders(activity));
     }
 
     private static void applyGlass(
@@ -322,12 +325,17 @@ public final class FrostedGlassManager {
 
         int radiusPx = FrostedGlassPrefs.getBlurRadius(activity);
         int glassTint = FrostedGlassPrefs.getTintColor(activity);
+        int dimmerPercent = FrostedGlassPrefs.getDimmerPercent(activity);
+        boolean grainEnabled = FrostedGlassPrefs.isGrainEnabled(activity);
+        boolean autoAccent = FrostedGlassPrefs.isAutoAccent(activity);
+        boolean glassBorders = FrostedGlassPrefs.isGlassBorders(activity);
         int opacityPercent = FrostedGlassPrefs.getOpacityPercent(activity);
         int surfaceAlpha = Math.round(opacityPercent * 255f / 100f);
 
         // Mode 1 (Default): Pre-blurred Lock Screen / custom wallpaper bitmap (zero GPU lag!).
         Drawable lockscreenBackdrop = FrostedGlassPrefs.isUseLockscreenWallpaper(activity)
-                ? FrostedGlassWallpaper.getBlurredBackdropDrawable(activity, radiusPx, glassTint)
+                ? FrostedGlassWallpaper.getBlurredBackdropDrawable(
+                        activity, radiusPx, glassTint, dimmerPercent, grainEnabled, autoAccent)
                 : null;
 
         if (lockscreenBackdrop != null) {
@@ -338,11 +346,17 @@ public final class FrostedGlassManager {
                     || state.lockscreenDrawable == null
                     || state.appliedRadiusPx != radiusPx
                     || state.appliedTintColor != glassTint
+                    || state.appliedDimmer != dimmerPercent
+                    || state.appliedGrain != grainEnabled
+                    || state.appliedAutoAccent != autoAccent
                     || decor.getBackground() != state.lockscreenDrawable) {
                 decor.setBackground(lockscreenBackdrop);
                 state.lockscreenDrawable = lockscreenBackdrop;
                 state.appliedRadiusPx = radiusPx;
                 state.appliedTintColor = glassTint;
+                state.appliedDimmer = dimmerPercent;
+                state.appliedGrain = grainEnabled;
+                state.appliedAutoAccent = autoAccent;
             }
         } else {
             state.lockscreenDrawable = null;
@@ -360,7 +374,7 @@ public final class FrostedGlassManager {
 
         float density = activity.getResources().getDisplayMetrics().density;
         int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
-        frostViewHierarchy(decor, surfaceAlpha, density, screenWidth);
+        frostViewHierarchy(decor, surfaceAlpha, density, screenWidth, glassBorders);
     }
 
     private static void clearBlur(Window window, View decor, ActivityGlassState state) {
@@ -554,7 +568,9 @@ public final class FrostedGlassManager {
         return false;
     }
 
-    private static void frostViewHierarchy(View decor, int surfaceAlpha, float density, int screenWidth) {
+    private static void frostViewHierarchy(
+            View decor, int surfaceAlpha, float density, int screenWidth, boolean glassBorders
+    ) {
         if (!(decor instanceof ViewGroup)) {
             return;
         }
@@ -579,7 +595,7 @@ public final class FrostedGlassManager {
                 continue;
             }
 
-            traverseAndFrost(child, 1, surfaceAlpha, minWidthPx, minHeightPx, wideBackdropMinPx);
+            traverseAndFrost(child, 1, surfaceAlpha, minWidthPx, minHeightPx, wideBackdropMinPx, density, glassBorders);
         }
     }
 
@@ -589,7 +605,9 @@ public final class FrostedGlassManager {
             int surfaceAlpha,
             int minWidthPx,
             int minHeightPx,
-            int wideBackdropMinPx
+            int wideBackdropMinPx,
+            float density,
+            boolean glassBorders
     ) {
         if (view == null
                 || depth > MAX_TRAVERSAL_DEPTH
@@ -606,7 +624,6 @@ public final class FrostedGlassManager {
             return;
         }
 
-        // Also frost wide plain View backdrops (common for top bars and screen backgrounds in Messenger/custom UIs).
         if (view.getClass() == View.class) {
             int width = view.getWidth();
             int height = view.getHeight();
@@ -622,6 +639,10 @@ public final class FrostedGlassManager {
 
             if (surfaceAlpha < 255) {
                 clearOpaqueChromeScrims(view, className, surfaceAlpha);
+            }
+
+            if (isTopBarOrChrome) {
+                applyGlassEdgeHighlight(view, glassBorders && surfaceAlpha < 255, density);
             }
 
             int width = view.getWidth();
@@ -644,7 +665,6 @@ public final class FrostedGlassManager {
                 frostContainerBackground(view, targetAlpha);
             }
 
-            // Performance guard: do not walk recycled items inside RecyclerView / ListView.
             if (view instanceof AdapterView || className.endsWith("RecyclerView")) {
                 return;
             }
@@ -652,8 +672,35 @@ public final class FrostedGlassManager {
             ViewGroup group = (ViewGroup) view;
             int childCount = group.getChildCount();
             for (int i = 0; i < childCount; i++) {
-                traverseAndFrost(group.getChildAt(i), depth + 1, surfaceAlpha, minWidthPx, minHeightPx, wideBackdropMinPx);
+                traverseAndFrost(group.getChildAt(i), depth + 1, surfaceAlpha, minWidthPx, minHeightPx, wideBackdropMinPx, density, glassBorders);
             }
+        }
+    }
+
+    private static void applyGlassEdgeHighlight(View view, boolean enable, float density) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+        try {
+            Drawable fg = view.getForeground();
+            if (!enable) {
+                if (fg instanceof GlassEdgeDrawable) {
+                    view.setForeground(null);
+                }
+                return;
+            }
+            if (fg == null) {
+                view.setForeground(new GlassEdgeDrawable(density));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class GlassEdgeDrawable extends GradientDrawable {
+        GlassEdgeDrawable(float density) {
+            setShape(RECTANGLE);
+            setColor(Color.TRANSPARENT);
+            setStroke(Math.max(1, Math.round(1f * density)), 0x2EFFFFFF);
         }
     }
 
@@ -798,6 +845,9 @@ public final class FrostedGlassManager {
     }
 
     private static void restoreSingleView(View view) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && view.getForeground() instanceof GlassEdgeDrawable) {
+            view.setForeground(null);
+        }
         ColorStateList origTint = ORIGINAL_TINTS.get(view);
         if (origTint != null) {
             view.setBackgroundTintList(origTint);
@@ -836,6 +886,9 @@ public final class FrostedGlassManager {
         boolean blurApplied;
         int appliedRadiusPx;
         int appliedTintColor;
+        int appliedDimmer;
+        boolean appliedGrain;
+        boolean appliedAutoAccent;
         Object windowToken;
         Drawable localBlurDrawable;
         ColorDrawable localTintDrawable;

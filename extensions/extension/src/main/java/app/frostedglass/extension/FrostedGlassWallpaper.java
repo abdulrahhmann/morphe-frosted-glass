@@ -6,6 +6,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
@@ -19,21 +21,28 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
- * Loads the Lock Screen wallpaper (or a user-picked wallpaper image) and blurs it ONCE
- * into a lightweight downsampled Bitmap using fast O(n) StackBlur.
- *
- * This delivers smooth, iOS-style frosted glass with near-zero GPU/battery overhead
- * and never disappears on tab switches or software-canvas draws.
+ * Loads the Lock Screen wallpaper (or a user-picked wallpaper image) and renders it ONCE
+ * into a cached frosted-glass Bitmap with:
+ * - Fast O(n) StackBlur
+ * - Saturation boost (1.3x) so colors stay vibrant like iOS/HyperOS glass
+ * - Independent Brightness / Dimmer control (-60% to +30%)
+ * - Dynamic dominant accent color extraction
+ * - Optional procedural frosted micro-grain texture (0% runtime overhead)
  */
 final class FrostedGlassWallpaper {
 
     private static final String CUSTOM_WALLPAPER_FILE = "frosted_glass_wallpaper.jpg";
     private static final int MAX_DECODE_DIM = 360;
+    private static final float SATURATION_BOOST = 1.32f;
 
     private static Bitmap cachedSource;
+    private static int cachedAccentColor = 0;
     private static Bitmap cachedBlurred;
     private static int cachedBlurRadius = -1;
     private static int cachedTintColor = 0;
+    private static int cachedDimmer = Integer.MIN_VALUE;
+    private static boolean cachedGrain = false;
+    private static boolean cachedAutoAccent = false;
     private static boolean triedSystemLockWallpaper = false;
 
     private FrostedGlassWallpaper() {
@@ -41,8 +50,10 @@ final class FrostedGlassWallpaper {
 
     static void invalidateCache() {
         cachedSource = null;
+        cachedAccentColor = 0;
         cachedBlurred = null;
         cachedBlurRadius = -1;
+        cachedDimmer = Integer.MIN_VALUE;
         triedSystemLockWallpaper = false;
     }
 
@@ -68,6 +79,7 @@ final class FrostedGlassWallpaper {
             }
             invalidateCache();
             cachedSource = decoded;
+            cachedAccentColor = extractVibrantAccent(decoded);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -86,46 +98,150 @@ final class FrostedGlassWallpaper {
     }
 
     /**
-     * Returns a ready-to-draw blurred + tinted BitmapDrawable of the lock screen wallpaper
-     * (or custom picked image), or null if neither is accessible.
+     * Returns a ready-to-draw blurred, saturated, dimmed, grained & tinted BitmapDrawable
+     * of the lock screen wallpaper (or picked image), or null if neither is accessible.
      */
-    static Drawable getBlurredBackdropDrawable(Context context, int blurRadiusPx, int tintColor) {
+    static Drawable getBlurredBackdropDrawable(
+            Context context,
+            int blurRadiusPx,
+            int tintColor,
+            int dimmerPercent,
+            boolean grainEnabled,
+            boolean autoAccent
+    ) {
         Bitmap source = loadSourceBitmap(context);
         if (source == null || source.isRecycled()) {
             return null;
         }
 
-        // Map 0..160 px user slider to 0..32 StackBlur radius on our downsampled (~360px) bitmap.
         int scaledRadius = Math.max(0, Math.min(40, Math.round(blurRadiusPx * 0.25f)));
 
         if (cachedBlurred != null
                 && !cachedBlurred.isRecycled()
                 && cachedBlurRadius == scaledRadius
-                && cachedTintColor == tintColor) {
+                && cachedTintColor == tintColor
+                && cachedDimmer == dimmerPercent
+                && cachedGrain == grainEnabled
+                && cachedAutoAccent == autoAccent) {
             return new BitmapDrawable(context.getResources(), cachedBlurred);
         }
 
-        Bitmap working = source.copy(Bitmap.Config.ARGB_8888, true);
-        if (working == null) {
-            return null;
-        }
+        Bitmap working = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(working);
 
+        // 1. Draw source with saturation boost + brightness/dimmer adjustment.
+        Paint basePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        ColorMatrix cm = new ColorMatrix();
+        cm.setSaturation(SATURATION_BOOST);
+        if (dimmerPercent != 0) {
+            float scale = Math.max(0.35f, Math.min(1.35f, 1.0f + (dimmerPercent / 100f)));
+            ColorMatrix bright = new ColorMatrix(new float[]{
+                    scale, 0, 0, 0, 0,
+                    0, scale, 0, 0, 0,
+                    0, 0, scale, 0, 0,
+                    0, 0, 0, 1, 0
+            });
+            cm.postConcat(bright);
+        }
+        basePaint.setColorFilter(new ColorMatrixColorFilter(cm));
+        canvas.drawBitmap(source, 0, 0, basePaint);
+
+        // 2. Blur cleanly with fast O(n) StackBlur.
         if (scaledRadius > 0) {
             stackBlur(working, scaledRadius);
         }
 
-        // Apply the subtle glass tint directly onto the cached bitmap (zero extra overdraw!).
-        if (Color.alpha(tintColor) > 0) {
-            Canvas canvas = new Canvas(working);
-            Paint paint = new Paint();
-            paint.setColor(tintColor);
-            canvas.drawRect(new Rect(0, 0, working.getWidth(), working.getHeight()), paint);
+        // 3. Apply glass tint (or Dynamic Accent extracted from the wallpaper).
+        int effectiveTint = tintColor;
+        if (autoAccent && cachedAccentColor != 0) {
+            int alpha = Color.alpha(tintColor) > 0 ? Color.alpha(tintColor) : 0x38;
+            effectiveTint = (alpha << 24) | (cachedAccentColor & 0x00FFFFFF);
+        }
+        if (Color.alpha(effectiveTint) > 0) {
+            Paint tintPaint = new Paint();
+            tintPaint.setColor(effectiveTint);
+            canvas.drawRect(new Rect(0, 0, working.getWidth(), working.getHeight()), tintPaint);
+        }
+
+        // 4. Bake subtle procedural frosted micro-grain directly into the cached bitmap.
+        if (grainEnabled) {
+            applyFrostedGrain(working);
         }
 
         cachedBlurred = working;
         cachedBlurRadius = scaledRadius;
         cachedTintColor = tintColor;
+        cachedDimmer = dimmerPercent;
+        cachedGrain = grainEnabled;
+        cachedAutoAccent = autoAccent;
         return new BitmapDrawable(context.getResources(), working);
+    }
+
+    /**
+     * Extracts a harmonious vibrant accent color from the wallpaper bitmap by sampling
+     * pixels and weighting higher-saturation pixels.
+     */
+    private static int extractVibrantAccent(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) {
+            return 0;
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int stepX = Math.max(1, w / 24);
+        int stepY = Math.max(1, h / 24);
+        float[] hsv = new float[3];
+        double rSum = 0, gSum = 0, bSum = 0, weightSum = 0;
+
+        for (int y = 0; y < h; y += stepY) {
+            for (int x = 0; x < w; x += stepX) {
+                int pixel = bmp.getPixel(x, y);
+                Color.colorToHSV(pixel, hsv);
+                // Favor colorful mid-tone pixels over pure black/white.
+                float weight = 0.2f + (hsv[1] * 2.0f) * (1.0f - Math.abs(hsv[2] - 0.55f));
+                rSum += Color.red(pixel) * weight;
+                gSum += Color.green(pixel) * weight;
+                bSum += Color.blue(pixel) * weight;
+                weightSum += weight;
+            }
+        }
+        if (weightSum <= 0) {
+            return 0;
+        }
+        int r = Math.min(255, Math.max(0, (int) Math.round(rSum / weightSum)));
+        int g = Math.min(255, Math.max(0, (int) Math.round(gSum / weightSum)));
+        int b = Math.min(255, Math.max(0, (int) Math.round(bSum / weightSum)));
+        return Color.rgb(r, g, b);
+    }
+
+    /**
+     * Adds subtle deterministic frosted acrylic micro-grain (+/- 6 RGB) directly into the
+     * cached bitmap pixels so there is zero runtime shader/overdraw cost.
+     */
+    private static void applyFrostedGrain(Bitmap bitmap) {
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int[] pix = new int[w * h];
+        bitmap.getPixels(pix, 0, w, 0, 0, w, h);
+
+        int seed = 0x5F3759DF;
+        for (int i = 0; i < pix.length; i++) {
+            seed ^= (seed << 13);
+            seed ^= (seed >>> 17);
+            seed ^= (seed << 5);
+            int delta = (seed & 15) - 7; // -7 .. +8 subtle frosted grain
+            int p = pix[i];
+            int r = clampByte(((p >> 16) & 0xFF) + delta);
+            int g = clampByte(((p >> 8) & 0xFF) + delta);
+            int b = clampByte((p & 0xFF) + delta);
+            pix[i] = (p & 0xFF000000) | (r << 16) | (g << 8) | b;
+        }
+        bitmap.setPixels(pix, 0, w, 0, 0, w, h);
+    }
+
+    private static int clampByte(int v) {
+        if (v < 0) return 0;
+        if (v > 255) return 255;
+        return v;
     }
 
     private static Bitmap loadSourceBitmap(Context context) {
@@ -133,29 +249,28 @@ final class FrostedGlassWallpaper {
             return cachedSource;
         }
 
-        // 1. Prefer user-picked wallpaper saved in app-private storage (zero permissions needed).
         File customFile = getCustomWallpaperFile(context);
         if (customFile.exists()) {
             try {
                 Bitmap bmp = decodeSampledFile(customFile);
                 if (bmp != null) {
                     cachedSource = bmp;
+                    cachedAccentColor = extractVibrantAccent(bmp);
                     return bmp;
                 }
             } catch (Throwable ignored) {
             }
         }
 
-        // 2. Try reading Android's Lock Screen wallpaper directly (WallpaperManager.FLAG_LOCK).
         if (!triedSystemLockWallpaper) {
             triedSystemLockWallpaper = true;
             Bitmap lockBmp = tryReadSystemWallpaper(context, WallpaperManager.FLAG_LOCK);
             if (lockBmp == null) {
-                // If user uses the same wallpaper for Home & Lock, FLAG_LOCK returns null; try FLAG_SYSTEM.
                 lockBmp = tryReadSystemWallpaper(context, WallpaperManager.FLAG_SYSTEM);
             }
             if (lockBmp != null) {
                 cachedSource = lockBmp;
+                cachedAccentColor = extractVibrantAccent(lockBmp);
                 return lockBmp;
             }
         }
@@ -183,8 +298,6 @@ final class FrostedGlassWallpaper {
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
         } catch (Throwable ignored) {
-            // Android 13+ may throw SecurityException without storage permission;
-            // user can pick their lockscreen wallpaper directly in Frosted Glass Controls.
             return null;
         } finally {
             if (pfd != null) {
@@ -241,10 +354,6 @@ final class FrostedGlassWallpaper {
         return new File(context.getApplicationContext().getFilesDir(), CUSTOM_WALLPAPER_FILE);
     }
 
-    /**
-     * Fast in-place O(width * height) StackBlur (Mario Klingemann algorithm).
-     * Blurs a 360px bitmap in ~3-5ms on any Android CPU with smooth Gaussian-like quality.
-     */
     private static void stackBlur(Bitmap bitmap, int radius) {
         if (radius < 1) {
             return;
