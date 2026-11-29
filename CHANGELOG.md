@@ -1,3 +1,9 @@
+## [1.2.2](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.1...v1.2.2) (2026-11-29)
+
+### 🐛 Bug Fixes
+
+* preserve blur across tab navigation and clear AppBarLayout status bar scrim ([eda12a1](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/eda12a1b9afe3b3ca8d5bac9eb776ed1f31e48e1))
+
 ## [1.2.1](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.0...v1.2.1) (2026-11-29)
 
 ### 🐛 Bug Fixes
