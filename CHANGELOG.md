@@ -1,3 +1,9 @@
+## [1.2.1](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.0...v1.2.1) (2026-11-29)
+
+### 🐛 Bug Fixes
+
+* eliminate window re-layout lag and extend frosted glass to top bar ([7ea830e](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/7ea830eeaf7e05d53399411028bba608ca947913))
+
 ## [1.2.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.1.0...v1.2.0) (2026-11-29)
 
 ### ✨ New Features
