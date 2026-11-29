@@ -11,25 +11,25 @@ public final class FrostedGlassConfig {
     }
 
     /**
-     * Window background blur radius in pixels (Android 12+ / API 31+).
+     * Compositor blur radius in pixels (Android 12+ / API 31+).
      */
     public static int getBlurRadius() {
-        return 64;
+        return 40;
     }
 
     /**
-     * Translucent glass tint color in ARGB format (e.g., 0x8810141C).
+     * Subtle glass tint color in ARGB format (e.g., 0x3310141C for ~20% dark frost).
      */
     public static int getGlassTintColor() {
-        return 0x8810141C;
+        return 0x3310141C;
     }
 
     /**
-     * Target alpha (0-255) for opaque container surfaces so blurred wallpaper shows through.
-     * Set to 255 to leave app view backgrounds untouched (window-only glass).
+     * Surface opacity percentage (0-100) for opaque app container backgrounds.
+     * Lower values let more of the real-time frosted glass blur shine through.
      */
-    public static int getSurfaceAlpha() {
-        return 155;
+    public static int getOpacityPercent() {
+        return 25;
     }
 
     /**

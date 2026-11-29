@@ -18,17 +18,17 @@ private val HEX_COLOR_REGEX = Regex("^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 private fun parseArgbHex(input: String): Int {
     val match = HEX_COLOR_REGEX.matchEntire(input.trim())
         ?: throw PatchException(
-            "Invalid Glass tint hex color '$input'. Expected #AARRGGBB (e.g. #8810141C) or #RRGGBB."
+            "Invalid Glass tint hex color '$input'. Expected #AARRGGBB (e.g. #3310141C) or #RRGGBB."
         )
     val hex = match.groupValues[1]
-    val argbHex = if (hex.length == 6) "88$hex" else hex
+    val argbHex = if (hex.length == 6) "33$hex" else hex
     return argbHex.toLong(16).toInt()
 }
 
 @Suppress("unused")
 val universalFrostedGlassPatch = patch(
     name = "Universal frosted glass",
-    description = "Applies a real-time frosted glass / translucent blur UI effect to any Android app (real blur requires Android 12+).",
+    description = "Applies a real-time Android 12+ compositor frosted glass blur effect (BackgroundBlurDrawable) to any Android app.",
     default = false
 ) {
     // Omitting compatibleWith(...) makes this a universal Morphe patch applicable to any app.
@@ -36,48 +36,49 @@ val universalFrostedGlassPatch = patch(
 
     val blurLevelOption = intOption(
         key = "blurLevel",
-        default = 64,
+        default = 40,
         values = mapOf(
             "Off (0px - translucent only)" to 0,
             "Light (20px)" to 20,
-            "Subtle (40px)" to 40,
-            "Medium (64px)" to 64,
-            "Strong (100px)" to 100,
-            "Heavy (140px)" to 140,
-            "Ultra (200px)" to 200,
+            "Medium (40px)" to 40,
+            "Strong (70px)" to 70,
+            "Heavy (110px)" to 110,
+            "Ultra (160px)" to 160,
         ),
-        title = "Blur level (0-300 px)",
-        description = "Controls the frosted glass blur intensity in pixels on Android 12+ (API 31+). Pick a preset or enter any custom value from 0 to 300.",
+        title = "Blur level (0-160 px)",
+        description = "Controls the real-time frosted glass blur intensity in pixels on Android 12+ (API 31+). Pick a preset or enter any custom value from 0 to 160.",
+        required = true,
+    )
+
+    val opacityPercentOption = intOption(
+        key = "opacityPercent",
+        default = 25,
+        values = mapOf(
+            "Clear glass (10%)" to 10,
+            "Frosted (25%)" to 25,
+            "Balanced (40%)" to 40,
+            "Tinted (60%)" to 60,
+            "Subtle (80%)" to 80,
+            "Window only (100%)" to 100,
+        ),
+        title = "Surface opacity (0-100%)",
+        description = "Opacity of opaque app backgrounds so the blurred backdrop shows through. Lower values (15-30%) look most like frosted glass.",
         required = true,
     )
 
     val glassTintOption = stringOption(
         key = "glassTint",
-        default = "#8810141C",
+        default = "#3310141C",
         values = mapOf(
-            "Dark Frost" to "#8810141C",
-            "Midnight Obsidian" to "#A6080A0F",
-            "Light Frost" to "#78F2F5FA",
-            "Warm Smoke" to "#881A1614",
-            "Ocean Ice" to "#800B1C2C",
-            "Clear Glass" to "#33000000",
+            "Dark Frost (20%)" to "#3310141C",
+            "Midnight Glass (35%)" to "#59080A0F",
+            "Light Frost (25%)" to "#40F2F5FA",
+            "Warm Smoke (25%)" to "#401A1614",
+            "Ocean Ice (25%)" to "#400B1C2C",
+            "Pure Clear (0%)" to "#00000000",
         ),
         title = "Glass tint color",
-        description = "Semi-transparent tint color in #AARRGGBB hex format layered over the blurred background.",
-        required = true,
-    )
-
-    val surfaceAlphaOption = intOption(
-        key = "surfaceAlpha",
-        default = 155,
-        values = mapOf(
-            "Very transparent (100)" to 100,
-            "Balanced (155)" to 155,
-            "Subtle (205)" to 205,
-            "Window only (255)" to 255,
-        ),
-        title = "Surface opacity (0-255)",
-        description = "Maximum opacity for opaque app container backgrounds so the frosted glass shows through. Use 255 to leave app view backgrounds untouched.",
+        description = "Subtle translucent tint in #AARRGGBB hex format layered over the real-time blur.",
         required = true,
     )
 
@@ -90,9 +91,9 @@ val universalFrostedGlassPatch = patch(
     )
 
     execute {
-        val blurRadius = blurLevelOption.value!!.coerceIn(0, 300)
+        val blurRadius = blurLevelOption.value!!.coerceIn(0, 160)
+        val opacityPercent = opacityPercentOption.value!!.coerceIn(0, 100)
         val glassTintColor = parseArgbHex(glassTintOption.value!!)
-        val surfaceAlpha = surfaceAlphaOption.value!!.coerceIn(0, 255)
         val showWallpaper = showWallpaperOption.value!!
 
         // 1. Bake user options directly into FrostedGlassConfig bytecode.
@@ -100,8 +101,8 @@ val universalFrostedGlassPatch = patch(
         configClass.methods.forEach { method ->
             when (method.name) {
                 "getBlurRadius" -> method.returnEarly(blurRadius)
+                "getOpacityPercent" -> method.returnEarly(opacityPercent)
                 "getGlassTintColor" -> method.returnEarly(glassTintColor)
-                "getSurfaceAlpha" -> method.returnEarly(surfaceAlpha)
                 "isShowWallpaper" -> method.returnEarly(showWallpaper)
             }
         }

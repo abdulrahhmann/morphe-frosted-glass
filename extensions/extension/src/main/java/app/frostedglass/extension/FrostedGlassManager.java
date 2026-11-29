@@ -20,27 +20,27 @@ import android.webkit.WebView;
 import android.widget.ImageView;
 import android.widget.VideoView;
 
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Applies a universal frosted glass effect to every Activity window and its
- * opaque container surfaces.
+ * Universal real-time frosted glass engine modeled after Android 12+ compositor blur:
+ * 1. Primary: ViewRootImpl.createBackgroundBlurDrawable() wrapped in FrostedGlassLayerDrawable.
+ * 2. Fallback (Xiaomi/HyperOS/MIUI): View.mRenderNode background blur + Window.setBackgroundBlurRadius.
+ * 3. Fallback (Standard Android 12+): Transparent Window background + Window.setBackgroundBlurRadius.
  */
 public final class FrostedGlassManager {
 
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
-    private static final long LAYOUT_DEBOUNCE_MS = 120L;
+    private static final AtomicBoolean HIDDEN_API_READY = new AtomicBoolean(false);
+    private static final long LAYOUT_DEBOUNCE_MS = 100L;
 
-    /**
-     * Tracks the last frosted Drawable applied to each View without touching View tags.
-     */
     private static final WeakHashMap<View, Drawable> PROCESSED_DRAWABLES = new WeakHashMap<>();
-
-    /**
-     * Tracks per-Activity layout watchers so they can be cleanly removed on destroy.
-     */
-    private static final WeakHashMap<Activity, ActivityGlassWatcher> WATCHERS = new WeakHashMap<>();
+    private static final WeakHashMap<Activity, ActivityGlassState> STATES = new WeakHashMap<>();
 
     private FrostedGlassManager() {
     }
@@ -50,20 +50,23 @@ public final class FrostedGlassManager {
             return;
         }
 
+        ensureHiddenApiAccess();
+
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-                safeApplyActivity(activity, true);
+                prepareWindowEarly(activity);
+                scheduleGlassApply(activity);
             }
 
             @Override
             public void onActivityStarted(Activity activity) {
-                safeApplyActivity(activity, false);
+                scheduleGlassApply(activity);
             }
 
             @Override
             public void onActivityResumed(Activity activity) {
-                safeApplyActivity(activity, false);
+                scheduleGlassApply(activity);
             }
 
             @Override
@@ -81,9 +84,9 @@ public final class FrostedGlassManager {
             @Override
             public void onActivityDestroyed(Activity activity) {
                 try {
-                    ActivityGlassWatcher watcher = WATCHERS.remove(activity);
-                    if (watcher != null) {
-                        watcher.detach();
+                    ActivityGlassState state = STATES.remove(activity);
+                    if (state != null) {
+                        state.detach();
                     }
                 } catch (Throwable ignored) {
                 }
@@ -91,105 +94,273 @@ public final class FrostedGlassManager {
         });
     }
 
-    private static void safeApplyActivity(Activity activity, boolean attachWatcher) {
+    private static void ensureHiddenApiAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return;
+        }
+        if (!HIDDEN_API_READY.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            HiddenApiBypass.addHiddenApiExemptions("L");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void prepareWindowEarly(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
-
         try {
-            applyWindowGlass(activity);
-
             Window window = activity.getWindow();
             if (window == null) {
                 return;
             }
 
-            View decorView = window.getDecorView();
-            if (decorView == null) {
-                return;
+            // Convert opaque Activity surface to translucent on Android 11+ so SurfaceFlinger
+            // composites the wallpaper / behind-window content for real-time blur.
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    activity.setTranslucent(true);
+                } catch (Throwable ignored) {
+                }
             }
 
-            if (attachWatcher && !WATCHERS.containsKey(activity)) {
-                ActivityGlassWatcher watcher = new ActivityGlassWatcher(activity, decorView);
-                WATCHERS.put(activity, watcher);
-                watcher.attach();
+            window.setFormat(PixelFormat.TRANSLUCENT);
+            // Clear FLAG_BLUR_BEHIND so it doesn't dim/override BackgroundBlurDrawable or setBackgroundBlurRadius.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+
+            if (FrostedGlassConfig.isShowWallpaper()) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
             }
 
-            if (FrostedGlassConfig.getSurfaceAlpha() < 255) {
-                frostViewTree(decorView, activity.getResources().getDisplayMetrics().density);
+            // Transparent window background lets the compositor blur layer shine cleanly.
+            window.setBackgroundDrawable(createTransparentDrawable());
+
+            try {
+                window.setStatusBarColor(Color.TRANSPARENT);
+                window.setNavigationBarColor(Color.TRANSPARENT);
+            } catch (Throwable ignored) {
             }
         } catch (Throwable ignored) {
-            // Never interfere with host app stability.
         }
     }
 
-    private static void applyWindowGlass(Activity activity) {
+    private static void scheduleGlassApply(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        try {
+            Window window = activity.getWindow();
+            if (window == null) {
+                return;
+            }
+            View decor = window.getDecorView();
+            if (decor == null) {
+                return;
+            }
+
+            ActivityGlassState state = STATES.get(activity);
+            if (state == null) {
+                state = new ActivityGlassState(activity, decor);
+                STATES.put(activity, state);
+                state.attach();
+            }
+
+            applyGlassNow(activity, decor, state);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyGlassNow(Activity activity, View decor, ActivityGlassState state) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
         Window window = activity.getWindow();
         if (window == null) {
             return;
         }
 
-        int blurRadius = Math.max(0, FrostedGlassConfig.getBlurRadius());
+        prepareWindowEarly(activity);
+
+        int radiusPx = Math.max(0, FrostedGlassConfig.getBlurRadius());
         int glassTint = FrostedGlassConfig.getGlassTintColor();
-        boolean showWallpaper = FrostedGlassConfig.isShowWallpaper();
+        int opacityPercent = clampPercent(FrostedGlassConfig.getOpacityPercent());
+        int surfaceAlpha = Math.round(opacityPercent * 255f / 100f);
 
-        // Allow SurfaceFlinger to composite wallpaper / behind-window content on Android 11+.
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                activity.setTranslucent(true);
-            } catch (Throwable ignored) {
+        // Apply compositor blur once the DecorView is attached to its ViewRootImpl.
+        if (Build.VERSION.SDK_INT >= 31 && radiusPx > 0 && decor.isAttachedToWindow()) {
+            applyCompositorBlur(window, decor, radiusPx, glassTint, state);
+        } else if (radiusPx == 0 || Build.VERSION.SDK_INT < 31) {
+            // Translucent-only mode (no blur): apply the glass tint directly on DecorView.
+            if (!(decor.getBackground() instanceof FrostedGlassLayerDrawable)) {
+                ColorDrawable tintDrawable = new ColorDrawable(glassTint);
+                decor.setBackground(tintDrawable);
+                PROCESSED_DRAWABLES.put(decor, tintDrawable);
             }
         }
 
-        window.setFormat(PixelFormat.TRANSLUCENT);
-
-        if (showWallpaper) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-        }
-
-        window.setBackgroundDrawable(new ColorDrawable(glassTint));
-
-        // Edge-to-edge transparent system bars for a seamless frosted sheet.
-        try {
-            window.setStatusBarColor(Color.TRANSPARENT);
-            window.setNavigationBarColor(Color.TRANSPARENT);
-        } catch (Throwable ignored) {
-        }
-
-        // Native real-time frosted glass blur on Android 12+ (API 31+).
-        if (Build.VERSION.SDK_INT >= 31 && blurRadius > 0) {
-            try {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                window.setBackgroundBlurRadius(blurRadius);
-
-                WindowManager.LayoutParams lp = window.getAttributes();
-                if (lp != null) {
-                    lp.setBlurBehindRadius(blurRadius);
-                    window.setAttributes(lp);
-                }
-            } catch (Throwable ignored) {
-            }
+        // Frost opaque app containers so the blurred backdrop shows through cleanly.
+        if (opacityPercent < 100) {
+            float density = activity.getResources().getDisplayMetrics().density;
+            frostViewHierarchy(decor, surfaceAlpha, density);
         }
     }
 
-    private static void frostViewTree(View decorView, float density) {
-        int surfaceAlpha = clampAlpha(FrostedGlassConfig.getSurfaceAlpha());
-        if (surfaceAlpha >= 255) {
+    private static void applyCompositorBlur(
+            Window window,
+            View decor,
+            int radiusPx,
+            int glassTint,
+            ActivityGlassState state
+    ) {
+        Object token = decor.getWindowToken();
+        if (state.blurApplied && state.appliedRadiusPx == radiusPx && state.windowToken == token) {
+            // Re-ensure our layer drawable wasn't overwritten by the host app.
+            if (state.localLayerDrawable != null && decor.getBackground() != state.localLayerDrawable) {
+                decor.setBackground(state.localLayerDrawable);
+            }
             return;
         }
 
-        // Keep DecorView itself transparent so the Window's blurred tint shows through.
-        Drawable decorBg = decorView.getBackground();
-        if (decorBg instanceof ColorDrawable && Color.alpha(((ColorDrawable) decorBg).getColor()) > 0) {
-            ColorDrawable transparent = new ColorDrawable(Color.TRANSPARENT);
-            decorView.setBackground(transparent);
-            PROCESSED_DRAWABLES.put(decorView, transparent);
+        // Tier 1: Real Android 12+ BackgroundBlurDrawable via ViewRootImpl (same as Gboard-patches).
+        Drawable blurDrawable = createBackgroundBlurDrawable(decor, radiusPx);
+        if (blurDrawable != null) {
+            try {
+                window.setBackgroundBlurRadius(0);
+            } catch (Throwable ignored) {
+            }
+            ColorDrawable tintOverlay = new ColorDrawable(glassTint);
+            FrostedGlassLayerDrawable combined = new FrostedGlassLayerDrawable(
+                    new Drawable[]{blurDrawable, tintOverlay},
+                    blurDrawable
+            );
+            decor.setBackground(combined);
+            decor.invalidate();
+
+            state.blurApplied = true;
+            state.appliedRadiusPx = radiusPx;
+            state.windowToken = token;
+            state.localLayerDrawable = combined;
+            return;
         }
 
-        View contentRoot = decorView.findViewById(android.R.id.content);
-        View startNode = contentRoot != null ? contentRoot : decorView;
+        // Tier 2: Xiaomi / HyperOS / MIUI RenderNode blur fallback.
+        if (tryApplyMiuiRenderNodeBlur(window, decor, radiusPx, glassTint, state)) {
+            state.blurApplied = true;
+            state.appliedRadiusPx = radiusPx;
+            state.windowToken = token;
+            return;
+        }
+
+        // Tier 3: Standard Android 12+ public Window.setBackgroundBlurRadius fallback.
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+            window.setBackgroundDrawable(createTransparentDrawable());
+            window.setBackgroundBlurRadius(radiusPx);
+            ColorDrawable tintOverlay = new ColorDrawable(glassTint);
+            decor.setBackground(tintOverlay);
+            decor.invalidate();
+
+            state.blurApplied = true;
+            state.appliedRadiusPx = radiusPx;
+            state.windowToken = token;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Drawable createBackgroundBlurDrawable(View target, int radiusPx) {
+        try {
+            ensureHiddenApiAccess();
+            Method getViewRoot = View.class.getDeclaredMethod("getViewRootImpl");
+            getViewRoot.setAccessible(true);
+            Object viewRoot = getViewRoot.invoke(target);
+            if (viewRoot == null) {
+                return null;
+            }
+            Method create = viewRoot.getClass().getDeclaredMethod("createBackgroundBlurDrawable");
+            create.setAccessible(true);
+            Object drawable = create.invoke(viewRoot);
+            if (!(drawable instanceof Drawable)) {
+                return null;
+            }
+            Method setRadius = drawable.getClass().getDeclaredMethod("setBlurRadius", int.class);
+            setRadius.setAccessible(true);
+            setRadius.invoke(drawable, radiusPx);
+
+            Method setVisible = drawable.getClass().getDeclaredMethod(
+                    "setVisible", boolean.class, boolean.class);
+            setVisible.setAccessible(true);
+            setVisible.invoke(drawable, true, false);
+            return (Drawable) drawable;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean tryApplyMiuiRenderNodeBlur(
+            Window window,
+            View decor,
+            int radiusPx,
+            int glassTint,
+            ActivityGlassState state
+    ) {
+        try {
+            ensureHiddenApiAccess();
+            Field renderNodeField = View.class.getDeclaredField("mRenderNode");
+            renderNodeField.setAccessible(true);
+            Object renderNode = renderNodeField.get(decor);
+            if (renderNode == null) {
+                return false;
+            }
+            Class<?> cls = renderNode.getClass();
+            Method setMode = cls.getDeclaredMethod("setBackgroundBlurMode", int.class);
+            Method setRadius = cls.getDeclaredMethod("setBackgroundBlurRadius", int.class);
+            Method setScale = cls.getDeclaredMethod("setBackgroundBlurScaleRatio", float.class);
+            setMode.setAccessible(true);
+            setRadius.setAccessible(true);
+            setScale.setAccessible(true);
+
+            boolean modeApplied = Boolean.TRUE.equals(setMode.invoke(renderNode, 1));
+            boolean radiusApplied = Boolean.TRUE.equals(setRadius.invoke(renderNode, radiusPx));
+            setScale.invoke(renderNode, 0.5f);
+
+            try {
+                Method enhance = cls.getDeclaredMethod("setMiBackgroundBlurEnhanceFlag", int.class);
+                enhance.setAccessible(true);
+                enhance.invoke(renderNode, 1);
+            } catch (Throwable ignored) {
+            }
+
+            if (modeApplied || radiusApplied) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                window.setBackgroundDrawable(createTransparentDrawable());
+                window.setBackgroundBlurRadius(radiusPx);
+                ColorDrawable tintOverlay = new ColorDrawable(glassTint);
+                decor.setBackground(tintOverlay);
+                decor.invalidate();
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static void frostViewHierarchy(View decor, int surfaceAlpha, float density) {
+        View contentRoot = decor.findViewById(android.R.id.content);
+        View startNode = contentRoot != null ? contentRoot : decor;
         int minWidthPx = (int) (48f * density);
         int minHeightPx = (int) (32f * density);
+
+        // Make android.R.id.content itself transparent if it holds an opaque background.
+        if (contentRoot != null) {
+            Drawable contentBg = contentRoot.getBackground();
+            if (contentBg instanceof ColorDrawable && Color.alpha(((ColorDrawable) contentBg).getColor()) > 0) {
+                ColorDrawable clear = new ColorDrawable(Color.TRANSPARENT);
+                contentRoot.setBackground(clear);
+                PROCESSED_DRAWABLES.put(contentRoot, clear);
+            }
+        }
 
         traverseAndFrost(startNode, 0, surfaceAlpha, minWidthPx, minHeightPx);
     }
@@ -205,7 +376,7 @@ public final class FrostedGlassManager {
             return;
         }
 
-        // Never modify media, camera, video, or web content views.
+        // Never alter media, video, camera, or web content views.
         if (view instanceof ImageView
                 || view instanceof SurfaceView
                 || view instanceof TextureView
@@ -220,9 +391,12 @@ public final class FrostedGlassManager {
             boolean isLargeEnough = (width == 0 && height == 0)
                     || (width >= minWidthPx && height >= minHeightPx);
 
-            if (isLargeEnough) {
-                // Top-level root containers get slightly lower alpha so nested layers don't stack opaque.
-                int targetAlpha = depth <= 2 ? (surfaceAlpha * 3) / 4 : surfaceAlpha;
+            if (isLargeEnough && depth > 0) {
+                // Full-screen root containers get the exact configured surfaceAlpha;
+                // nested bars/cards get slightly more body (+30 alpha) so text stays crisp.
+                int targetAlpha = depth <= 2
+                        ? surfaceAlpha
+                        : Math.min(220, surfaceAlpha + 30);
                 frostContainerBackground(view, targetAlpha);
             }
 
@@ -236,7 +410,7 @@ public final class FrostedGlassManager {
 
     private static void frostContainerBackground(View view, int targetAlpha) {
         Drawable bg = view.getBackground();
-        if (bg == null) {
+        if (bg == null || bg instanceof FrostedGlassLayerDrawable) {
             return;
         }
 
@@ -247,8 +421,7 @@ public final class FrostedGlassManager {
 
         if (bg instanceof ColorDrawable) {
             int color = ((ColorDrawable) bg).getColor();
-            int currentAlpha = Color.alpha(color);
-            if (currentAlpha > targetAlpha) {
+            if (Color.alpha(color) > targetAlpha) {
                 int frostedColor = (targetAlpha << 24) | (color & 0x00FFFFFF);
                 ColorDrawable frosted = new ColorDrawable(frostedColor);
                 view.setBackground(frosted);
@@ -266,7 +439,6 @@ public final class FrostedGlassManager {
             return;
         }
 
-        // Safely support MaterialShapeDrawable without compile-time Material Components dependency.
         String className = bg.getClass().getName();
         if (className.endsWith("MaterialShapeDrawable") && bg.getAlpha() > targetAlpha) {
             Drawable mutated = bg.mutate();
@@ -275,56 +447,79 @@ public final class FrostedGlassManager {
         }
     }
 
-    private static int clampAlpha(int alpha) {
-        if (alpha < 0) return 0;
-        if (alpha > 255) return 255;
-        return alpha;
+    private static GradientDrawable createTransparentDrawable() {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.RECTANGLE);
+        drawable.setColor(Color.TRANSPARENT);
+        return drawable;
     }
 
-    private static final class ActivityGlassWatcher implements ViewTreeObserver.OnGlobalLayoutListener {
-        private final Activity activity;
-        private final View decorView;
-        private boolean scheduled = false;
+    private static int clampPercent(int percent) {
+        if (percent < 0) return 0;
+        if (percent > 100) return 100;
+        return percent;
+    }
 
-        private final Runnable applyRunnable = new Runnable() {
+    private static final class ActivityGlassState
+            implements ViewTreeObserver.OnGlobalLayoutListener, View.OnAttachStateChangeListener {
+
+        private final Activity activity;
+        private final View decor;
+        private boolean scheduled;
+        boolean blurApplied;
+        int appliedRadiusPx;
+        Object windowToken;
+        FrostedGlassLayerDrawable localLayerDrawable;
+
+        private final Runnable reapplyRunnable = new Runnable() {
             @Override
             public void run() {
                 scheduled = false;
-                if (activity.isFinishing() || activity.isDestroyed()) {
-                    return;
-                }
                 try {
-                    frostViewTree(decorView, activity.getResources().getDisplayMetrics().density);
+                    applyGlassNow(activity, decor, ActivityGlassState.this);
                 } catch (Throwable ignored) {
                 }
             }
         };
 
-        ActivityGlassWatcher(Activity activity, View decorView) {
+        ActivityGlassState(Activity activity, View decor) {
             this.activity = activity;
-            this.decorView = decorView;
+            this.decor = decor;
         }
 
         void attach() {
-            ViewTreeObserver observer = decorView.getViewTreeObserver();
+            decor.addOnAttachStateChangeListener(this);
+            ViewTreeObserver observer = decor.getViewTreeObserver();
             if (observer != null && observer.isAlive()) {
                 observer.addOnGlobalLayoutListener(this);
             }
         }
 
         void detach() {
-            decorView.removeCallbacks(applyRunnable);
-            ViewTreeObserver observer = decorView.getViewTreeObserver();
+            decor.removeCallbacks(reapplyRunnable);
+            decor.removeOnAttachStateChangeListener(this);
+            ViewTreeObserver observer = decor.getViewTreeObserver();
             if (observer != null && observer.isAlive()) {
                 observer.removeOnGlobalLayoutListener(this);
             }
         }
 
         @Override
+        public void onViewAttachedToWindow(View v) {
+            blurApplied = false;
+            decor.post(reapplyRunnable);
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            blurApplied = false;
+        }
+
+        @Override
         public void onGlobalLayout() {
             if (!scheduled) {
                 scheduled = true;
-                decorView.postDelayed(applyRunnable, LAYOUT_DEBOUNCE_MS);
+                decor.postDelayed(reapplyRunnable, LAYOUT_DEBOUNCE_MS);
             }
         }
     }
