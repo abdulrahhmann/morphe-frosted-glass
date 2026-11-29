@@ -2,6 +2,7 @@ package app.frostedglass.extension;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.ColorDrawable;
@@ -15,6 +16,7 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebView;
@@ -31,22 +33,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * High-performance universal real-time frosted glass engine:
- * - Configures Window flags/translucency ONLY when state changes (zero per-frame Window churn).
- * - Uses ViewRootImpl.createBackgroundBlurDrawable() -> MIUI RenderNode -> Window.setBackgroundBlurRadius.
- * - Frosts DecorView siblings (statusBarBackground, ActionBarContainer, AppBarLayout, CoordinatorLayout)
- *   so frosted glass extends seamlessly all the way to the top edge.
- * - Skips deep RecyclerView/ListView item subtrees and caches applied alpha per View for 60/120fps smoothness.
+ * - Configures Window flags/translucency ONLY once per Activity (or when settings change),
+ *   preventing SurfaceFlinger window re-allocation lag.
+ * - Uses debounced ViewTreeObserver.OnGlobalLayoutListener ONLY to frost newly inflated
+ *   Fragment/tab views and keep the compositor BackgroundBlurDrawable attached.
+ * - Handles AppBarLayout statusBarForeground, backgroundTintList, CoordinatorLayout scrims,
+ *   and system statusBarBackground so frosted glass extends to the top bar.
  */
 public final class FrostedGlassManager {
 
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean HIDDEN_API_READY = new AtomicBoolean(false);
-    private static final long LAYOUT_DEBOUNCE_MS = 350L;
+    private static final long LAYOUT_DEBOUNCE_MS = 250L;
     private static final int MAX_TRAVERSAL_DEPTH = 10;
 
     private static final WeakHashMap<View, Integer> ORIGINAL_COLORS = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer> ORIGINAL_ALPHAS = new WeakHashMap<>();
-    private static final WeakHashMap<View, Integer> LAST_APPLIED_TARGET = new WeakHashMap<>();
+    private static final WeakHashMap<View, ColorStateList> ORIGINAL_TINTS = new WeakHashMap<>();
     private static final WeakHashMap<Activity, ActivityGlassState> STATES = new WeakHashMap<>();
 
     private FrostedGlassManager() {
@@ -167,7 +170,7 @@ public final class FrostedGlassManager {
 
     /**
      * Configures Window translucency, wallpaper flag, and transparent system bars
-     * ONLY when those specific settings actually changed — never on layout ticks.
+     * ONLY once per Activity or when enabled/wallpaper settings actually change.
      */
     private static void configureWindowIfNeeded(
             Activity activity,
@@ -218,7 +221,6 @@ public final class FrostedGlassManager {
             } catch (Throwable ignored) {
             }
 
-            // Only set transparent window background if our compositor blur isn't already on decor.
             if (!state.blurApplied) {
                 window.setBackgroundDrawable(createTransparentDrawable());
             }
@@ -227,6 +229,51 @@ public final class FrostedGlassManager {
         state.windowConfigured = true;
         state.configuredEnabled = enabled;
         state.configuredWallpaper = showWallpaper;
+    }
+
+    /**
+     * Lightweight check run after debounced layout changes (e.g. tab/fragment switches).
+     * NEVER touches Window flags/translucency/format to keep 60/120fps smooth.
+     */
+    private static void lightMaintainGlass(Activity activity, View decor, ActivityGlassState state) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        if (!FrostedGlassPrefs.isEnabled(activity)) {
+            return;
+        }
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+
+        // If the app overwrote status bar color on tab switch, silently clear it back to transparent.
+        try {
+            if (window.getStatusBarColor() != Color.TRANSPARENT) {
+                window.setStatusBarColor(Color.TRANSPARENT);
+            }
+            if (window.getNavigationBarColor() != Color.TRANSPARENT) {
+                window.setNavigationBarColor(Color.TRANSPARENT);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Ensure our BackgroundBlurDrawable stays attached to DecorView if the app replaced it.
+        int radiusPx = FrostedGlassPrefs.getBlurRadius(activity);
+        int glassTint = FrostedGlassPrefs.getTintColor(activity);
+        if (Build.VERSION.SDK_INT >= 31 && radiusPx > 0 && decor.isAttachedToWindow()) {
+            if (!state.blurApplied || state.windowToken != decor.getWindowToken()) {
+                applyCompositorBlur(window, decor, radiusPx, glassTint, state, false);
+            } else if (state.localLayerDrawable != null && decor.getBackground() != state.localLayerDrawable) {
+                decor.setBackground(state.localLayerDrawable);
+            }
+        }
+
+        // Frost any newly inflated Fragment/tab containers or re-opaqued AppBars.
+        int opacityPercent = FrostedGlassPrefs.getOpacityPercent(activity);
+        int surfaceAlpha = Math.round(opacityPercent * 255f / 100f);
+        float density = activity.getResources().getDisplayMetrics().density;
+        frostViewHierarchy(decor, surfaceAlpha, density);
     }
 
     private static void applyGlass(
@@ -273,7 +320,7 @@ public final class FrostedGlassManager {
         }
 
         float density = activity.getResources().getDisplayMetrics().density;
-        frostViewHierarchy(decor, surfaceAlpha, density, forceSettingsReload);
+        frostViewHierarchy(decor, surfaceAlpha, density);
     }
 
     private static void clearBlur(Window window, View decor, ActivityGlassState state) {
@@ -338,14 +385,6 @@ public final class FrostedGlassManager {
             if (changed || forceRefresh) {
                 decor.invalidate();
             }
-            return;
-        }
-
-        if (!forceRefresh
-                && state.blurApplied
-                && state.windowToken == token
-                && state.appliedRadiusPx == radiusPx
-                && state.appliedTintColor == glassTint) {
             return;
         }
 
@@ -474,16 +513,7 @@ public final class FrostedGlassManager {
         return false;
     }
 
-    /**
-     * Traverses starting from DecorView so system bar backgrounds, ActionBarContainer,
-     * AppBarLayout, Toolbar, and CoordinatorLayout scrims are ALL frosted up to the top edge.
-     */
-    private static void frostViewHierarchy(
-            View decor,
-            int surfaceAlpha,
-            float density,
-            boolean forceReapply
-    ) {
+    private static void frostViewHierarchy(View decor, int surfaceAlpha, float density) {
         if (!(decor instanceof ViewGroup)) {
             return;
         }
@@ -499,7 +529,6 @@ public final class FrostedGlassManager {
 
             int id = child.getId();
             if (id == android.R.id.statusBarBackground || id == android.R.id.navigationBarBackground) {
-                // Make Android's status/nav bar background views transparent so glass extends to the edges.
                 if (surfaceAlpha < 255) {
                     applyColorTarget(child, 0);
                 } else {
@@ -508,7 +537,7 @@ public final class FrostedGlassManager {
                 continue;
             }
 
-            traverseAndFrost(child, 1, surfaceAlpha, minWidthPx, minHeightPx, forceReapply);
+            traverseAndFrost(child, 1, surfaceAlpha, minWidthPx, minHeightPx);
         }
     }
 
@@ -517,8 +546,7 @@ public final class FrostedGlassManager {
             int depth,
             int surfaceAlpha,
             int minWidthPx,
-            int minHeightPx,
-            boolean forceReapply
+            int minHeightPx
     ) {
         if (view == null
                 || depth > MAX_TRAVERSAL_DEPTH
@@ -539,7 +567,6 @@ public final class FrostedGlassManager {
             String className = view.getClass().getName();
             boolean isTopBarOrChrome = isTopOrBottomBar(className);
 
-            // Clear opaque status bar / collapsing scrims on CoordinatorLayout & CollapsingToolbarLayout.
             if (surfaceAlpha < 255) {
                 clearOpaqueChromeScrims(view, className, surfaceAlpha);
             }
@@ -561,10 +588,10 @@ public final class FrostedGlassManager {
                 } else {
                     targetAlpha = Math.min(220, surfaceAlpha + 25);
                 }
-                frostContainerBackground(view, targetAlpha, forceReapply);
+                frostContainerBackground(view, targetAlpha);
             }
 
-            // Performance guard: do NOT walk into every recycled item of a RecyclerView / ListView!
+            // Performance guard: do not walk recycled items inside RecyclerView / ListView.
             if (view instanceof AdapterView || className.endsWith("RecyclerView")) {
                 return;
             }
@@ -572,14 +599,7 @@ public final class FrostedGlassManager {
             ViewGroup group = (ViewGroup) view;
             int childCount = group.getChildCount();
             for (int i = 0; i < childCount; i++) {
-                traverseAndFrost(
-                        group.getChildAt(i),
-                        depth + 1,
-                        surfaceAlpha,
-                        minWidthPx,
-                        minHeightPx,
-                        forceReapply
-                );
+                traverseAndFrost(group.getChildAt(i), depth + 1, surfaceAlpha, minWidthPx, minHeightPx);
             }
         }
     }
@@ -596,7 +616,19 @@ public final class FrostedGlassManager {
 
     private static void clearOpaqueChromeScrims(View view, String className, int surfaceAlpha) {
         try {
-            if (className.endsWith("CoordinatorLayout")) {
+            if (className.endsWith("AppBarLayout")) {
+                // Material Components AppBarLayout draws an opaque statusBarForeground over the status bar!
+                try {
+                    Method setStatusFg = view.getClass().getMethod("setStatusBarForeground", Drawable.class);
+                    setStatusFg.invoke(view, (Object) null);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Method setStatusFgColor = view.getClass().getMethod("setStatusBarForegroundColor", int.class);
+                    setStatusFgColor.invoke(view, Color.TRANSPARENT);
+                } catch (Throwable ignored) {
+                }
+            } else if (className.endsWith("CoordinatorLayout")) {
                 Method setStatusBarBg = view.getClass().getMethod("setStatusBarBackgroundColor", int.class);
                 setStatusBarBg.invoke(view, Color.TRANSPARENT);
             } else if (className.endsWith("CollapsingToolbarLayout")) {
@@ -609,27 +641,33 @@ public final class FrostedGlassManager {
         }
     }
 
-    private static void frostContainerBackground(View view, int targetAlpha, boolean forceReapply) {
+    private static void frostContainerBackground(View view, int targetAlpha) {
+        // Also modulate opaque backgroundTintList (used heavily on Material 3 Toolbars/AppBars).
+        ColorStateList tintList = view.getBackgroundTintList();
+        if (tintList != null) {
+            if (!ORIGINAL_TINTS.containsKey(view)) {
+                ORIGINAL_TINTS.put(view, tintList);
+            }
+            ColorStateList origTint = ORIGINAL_TINTS.get(view);
+            int origColor = origTint.getDefaultColor();
+            int desiredAlpha = Math.min(Color.alpha(origColor), targetAlpha);
+            int desiredColor = (desiredAlpha << 24) | (origColor & 0x00FFFFFF);
+            if (tintList.getDefaultColor() != desiredColor) {
+                view.setBackgroundTintList(ColorStateList.valueOf(desiredColor));
+            }
+        }
+
         Drawable bg = view.getBackground();
         if (bg == null || bg instanceof FrostedGlassLayerDrawable) {
             return;
         }
 
-        // Fast O(1) skip if we already applied this exact targetAlpha to this view.
-        Integer lastTarget = LAST_APPLIED_TARGET.get(view);
-        if (!forceReapply && lastTarget != null && lastTarget == targetAlpha) {
-            return;
-        }
-
         if (bg instanceof ColorDrawable) {
             applyColorTarget(view, targetAlpha);
-            LAST_APPLIED_TARGET.put(view, targetAlpha);
             return;
         }
 
-        if (frostDrawableAlpha(view, bg, targetAlpha)) {
-            LAST_APPLIED_TARGET.put(view, targetAlpha);
-        }
+        frostDrawableAlpha(view, bg, targetAlpha);
     }
 
     private static void applyColorTarget(View view, int targetAlpha) {
@@ -651,8 +689,7 @@ public final class FrostedGlassManager {
         }
     }
 
-    private static boolean frostDrawableAlpha(View view, Drawable bg, int targetAlpha) {
-        // Unwrap DrawableWrapper (e.g. InsetDrawable / Material wrapped backgrounds).
+    private static void frostDrawableAlpha(View view, Drawable bg, int targetAlpha) {
         Drawable effective = bg;
         int unwrapDepth = 0;
         while (effective instanceof DrawableWrapper && unwrapDepth < 3) {
@@ -671,7 +708,7 @@ public final class FrostedGlassManager {
                 || name.endsWith("MaterialShapeDrawable");
 
         if (!supported) {
-            return false;
+            return;
         }
 
         Integer origAlpha = ORIGINAL_ALPHAS.get(view);
@@ -683,7 +720,6 @@ public final class FrostedGlassManager {
         if (bg.getAlpha() != desiredAlpha) {
             bg.mutate().setAlpha(desiredAlpha);
         }
-        return true;
     }
 
     private static void restoreViewHierarchy(View decor) {
@@ -709,7 +745,10 @@ public final class FrostedGlassManager {
     }
 
     private static void restoreSingleView(View view) {
-        LAST_APPLIED_TARGET.remove(view);
+        ColorStateList origTint = ORIGINAL_TINTS.get(view);
+        if (origTint != null) {
+            view.setBackgroundTintList(origTint);
+        }
         Integer origColor = ORIGINAL_COLORS.get(view);
         if (origColor != null && view.getBackground() instanceof ColorDrawable) {
             view.setBackground(new ColorDrawable(origColor));
@@ -728,11 +767,11 @@ public final class FrostedGlassManager {
     }
 
     /**
-     * Uses OnLayoutChangeListener on DecorView (only fires when DecorView layout changes,
-     * NOT on every scroll/animation frame like OnGlobalLayoutListener!) with a 350ms debounce.
+     * Debounced layout observer that ONLY runs lightweight view frosting + blur attachment checks
+     * (never Window re-configuration), keeping navigation/tab switches frosted without lag.
      */
     private static final class ActivityGlassState
-            implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
+            implements ViewTreeObserver.OnGlobalLayoutListener, View.OnAttachStateChangeListener {
 
         private final Activity activity;
         private final View decor;
@@ -748,12 +787,12 @@ public final class FrostedGlassManager {
         ColorDrawable localTintDrawable;
         FrostedGlassLayerDrawable localLayerDrawable;
 
-        private final Runnable reapplyRunnable = new Runnable() {
+        private final Runnable maintainRunnable = new Runnable() {
             @Override
             public void run() {
                 scheduled = false;
                 try {
-                    applyGlass(activity, decor, ActivityGlassState.this, false);
+                    lightMaintainGlass(activity, decor, ActivityGlassState.this);
                 } catch (Throwable ignored) {
                 }
             }
@@ -766,19 +805,25 @@ public final class FrostedGlassManager {
 
         void attach() {
             decor.addOnAttachStateChangeListener(this);
-            decor.addOnLayoutChangeListener(this);
+            ViewTreeObserver observer = decor.getViewTreeObserver();
+            if (observer != null && observer.isAlive()) {
+                observer.addOnGlobalLayoutListener(this);
+            }
         }
 
         void detach() {
-            decor.removeCallbacks(reapplyRunnable);
+            decor.removeCallbacks(maintainRunnable);
             decor.removeOnAttachStateChangeListener(this);
-            decor.removeOnLayoutChangeListener(this);
+            ViewTreeObserver observer = decor.getViewTreeObserver();
+            if (observer != null && observer.isAlive()) {
+                observer.removeOnGlobalLayoutListener(this);
+            }
         }
 
         @Override
         public void onViewAttachedToWindow(View v) {
             blurApplied = false;
-            decor.post(reapplyRunnable);
+            decor.post(maintainRunnable);
         }
 
         @Override
@@ -787,14 +832,10 @@ public final class FrostedGlassManager {
         }
 
         @Override
-        public void onLayoutChange(
-                View v, int left, int top, int right, int bottom,
-                int oldLeft, int oldTop, int oldRight, int oldBottom
-        ) {
-            // Only schedule a lightweight pass if not already scheduled.
+        public void onGlobalLayout() {
             if (!scheduled) {
                 scheduled = true;
-                decor.postDelayed(reapplyRunnable, LAYOUT_DEBOUNCE_MS);
+                decor.postDelayed(maintainRunnable, LAYOUT_DEBOUNCE_MS);
             }
         }
     }

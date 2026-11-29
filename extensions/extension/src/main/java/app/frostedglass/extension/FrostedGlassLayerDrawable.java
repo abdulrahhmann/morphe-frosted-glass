@@ -7,12 +7,14 @@ import android.graphics.drawable.LayerDrawable;
 /**
  * Layer stack whose compositor BackgroundBlurDrawable layer only draws onto hardware-accelerated
  * RecordingCanvases. Software canvases (screenshots, recents snapshots, SurfaceView copies)
- * safely skip the blur layer instead of throwing UnsupportedOperationException.
+ * safely skip the blur layer without permanently disabling blur on transient failures.
  */
 final class FrostedGlassLayerDrawable extends LayerDrawable {
 
+    private static final int MAX_CONSECUTIVE_FAILURES = 5;
+
     private final Drawable blurLayer;
-    private boolean blurFailed;
+    private int consecutiveFailures;
 
     FrostedGlassLayerDrawable(Drawable[] layers, Drawable blurLayer) {
         super(layers);
@@ -21,7 +23,9 @@ final class FrostedGlassLayerDrawable extends LayerDrawable {
 
     @Override
     public void draw(Canvas canvas) {
-        boolean canDrawBlur = !blurFailed && blurLayer != null && canvas.isHardwareAccelerated();
+        boolean canDrawBlur = consecutiveFailures < MAX_CONSECUTIVE_FAILURES
+                && blurLayer != null
+                && canvas.isHardwareAccelerated();
         int count = getNumberOfLayers();
         for (int i = 0; i < count; i++) {
             Drawable layer = getDrawable(i);
@@ -34,8 +38,9 @@ final class FrostedGlassLayerDrawable extends LayerDrawable {
                 int saved = canvas.save();
                 try {
                     blurLayer.draw(canvas);
+                    consecutiveFailures = 0;
                 } catch (Throwable failure) {
-                    blurFailed = true;
+                    consecutiveFailures++;
                 } finally {
                     canvas.restoreToCount(saved);
                 }
