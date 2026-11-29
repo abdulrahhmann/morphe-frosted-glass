@@ -2,8 +2,12 @@ package app.frostedglass.extension;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Fragment;
+import android.app.FragmentManager;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.TypedValue;
@@ -20,12 +24,14 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * In-app floating glass pill, 3-finger tap trigger, and live controls dialog.
@@ -305,16 +311,48 @@ final class FrostedGlassControls {
             }
             refreshSwatches.run();
 
-            // 5. Show wallpaper switch
-            Switch wallpaperSwitch = new Switch(activity);
-            wallpaperSwitch.setText("Show wallpaper behind app");
-            wallpaperSwitch.setChecked(FrostedGlassPrefs.isShowWallpaper(activity));
-            wallpaperSwitch.setPadding(0, smallGap, 0, smallGap / 2);
-            wallpaperSwitch.setOnCheckedChangeListener((btn, checked) -> {
-                FrostedGlassPrefs.setShowWallpaper(activity, checked);
+            // 5. Lock screen wallpaper switch (fast cached blur, zero lag)
+            Switch lockscreenSwitch = new Switch(activity);
+            lockscreenSwitch.setText("Use lock screen wallpaper (Smooth)");
+            lockscreenSwitch.setChecked(FrostedGlassPrefs.isUseLockscreenWallpaper(activity));
+            lockscreenSwitch.setPadding(0, smallGap, 0, smallGap / 2);
+            lockscreenSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                FrostedGlassPrefs.setUseLockscreenWallpaper(activity, checked);
                 onSettingsChanged.run();
             });
-            root.addView(wallpaperSwitch);
+            root.addView(lockscreenSwitch);
+
+            // 5b. Pick custom / lockscreen wallpaper image (zero storage permissions needed)
+            LinearLayout pickerRow = new LinearLayout(activity);
+            pickerRow.setOrientation(LinearLayout.HORIZONTAL);
+            pickerRow.setPadding(0, Math.round(2f * density), 0, smallGap / 2);
+
+            Button pickBtn = new Button(activity);
+            pickBtn.setText(FrostedGlassWallpaper.hasCustomWallpaper(activity)
+                    ? "Change Wallpaper Image"
+                    : "Pick Lockscreen Wallpaper");
+            pickBtn.setAllCaps(false);
+            pickBtn.setOnClickListener(v -> launchWallpaperPicker(activity, () -> {
+                FrostedGlassPrefs.setUseLockscreenWallpaper(activity, true);
+                lockscreenSwitch.setChecked(true);
+                pickBtn.setText("Change Wallpaper Image");
+                onSettingsChanged.run();
+            }));
+            pickerRow.addView(pickBtn);
+
+            if (FrostedGlassWallpaper.hasCustomWallpaper(activity)) {
+                Button clearBtn = new Button(activity);
+                clearBtn.setText("Clear");
+                clearBtn.setAllCaps(false);
+                clearBtn.setOnClickListener(v -> {
+                    FrostedGlassWallpaper.clearCustomWallpaper(activity);
+                    pickBtn.setText("Pick Lockscreen Wallpaper");
+                    clearBtn.setVisibility(View.GONE);
+                    onSettingsChanged.run();
+                });
+                pickerRow.addView(clearBtn);
+            }
+            root.addView(pickerRow);
 
             // 6. Floating button switch
             Switch pillSwitch = new Switch(activity);
@@ -340,6 +378,7 @@ final class FrostedGlassControls {
                     .setPositiveButton("Done", null)
                     .setNeutralButton("Reset", (d, which) -> {
                         FrostedGlassPrefs.reset(activity);
+                        FrostedGlassWallpaper.clearCustomWallpaper(activity);
                         onSettingsChanged.run();
                     })
                     .create();
@@ -352,6 +391,72 @@ final class FrostedGlassControls {
                 dialogWindow.setDimAmount(0.15f);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void launchWallpaperPicker(Activity activity, Runnable onPicked) {
+        try {
+            FragmentManager fm = activity.getFragmentManager();
+            if (fm == null) {
+                return;
+            }
+            WallpaperPickerFragment frag = new WallpaperPickerFragment();
+            frag.onPicked = onPicked;
+            fm.beginTransaction().add(frag, "frosted_glass_wp_picker").commitAllowingStateLoss();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static final class WallpaperPickerFragment extends Fragment {
+        private static final int REQ_PICK_WALLPAPER = 7742;
+        Runnable onPicked;
+
+        @Override
+        public void onAttach(Activity activity) {
+            super.onAttach(activity);
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("image/*");
+                startActivityForResult(intent, REQ_PICK_WALLPAPER);
+            } catch (Throwable t) {
+                removeSelf();
+            }
+        }
+
+        @Override
+        public void onActivityResult(int requestCode, int resultCode, Intent data) {
+            super.onActivityResult(requestCode, resultCode, data);
+            try {
+                Activity act = getActivity();
+                if (requestCode == REQ_PICK_WALLPAPER
+                        && resultCode == Activity.RESULT_OK
+                        && data != null
+                        && data.getData() != null
+                        && act != null) {
+                    Uri uri = data.getData();
+                    if (FrostedGlassWallpaper.saveCustomWallpaper(act, uri)) {
+                        if (onPicked != null) {
+                            onPicked.run();
+                        }
+                        Toast.makeText(act, "Frosted glass wallpaper updated", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                removeSelf();
+            }
+        }
+
+        private void removeSelf() {
+            try {
+                if (getFragmentManager() != null) {
+                    getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 

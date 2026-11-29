@@ -45,7 +45,7 @@ public final class FrostedGlassManager {
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean HIDDEN_API_READY = new AtomicBoolean(false);
     private static final long LAYOUT_DEBOUNCE_MS = 250L;
-    private static final int MAX_TRAVERSAL_DEPTH = 10;
+    private static final int MAX_TRAVERSAL_DEPTH = 20;
 
     private static final WeakHashMap<View, Integer> ORIGINAL_COLORS = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer> ORIGINAL_ALPHAS = new WeakHashMap<>();
@@ -179,26 +179,36 @@ public final class FrostedGlassManager {
             boolean force
     ) {
         boolean enabled = FrostedGlassPrefs.isEnabled(activity);
-        boolean showWallpaper = enabled && FrostedGlassPrefs.isShowWallpaper(activity);
+        boolean useLockscreen = enabled && FrostedGlassPrefs.isUseLockscreenWallpaper(activity);
+        boolean hasLockscreenBackdrop = useLockscreen
+                && FrostedGlassWallpaper.getBlurredBackdropDrawable(
+                        activity,
+                        FrostedGlassPrefs.getBlurRadius(activity),
+                        FrostedGlassPrefs.getTintColor(activity)) != null;
+        // Only make the Window translucent + FLAG_SHOW_WALLPAPER when we're using live compositor blur.
+        // When using the pre-blurred Lock Screen wallpaper bitmap, an OPAQUE window gives 0% GPU lag!
+        boolean needTranslucentWindow = enabled && !hasLockscreenBackdrop;
+        boolean showLiveWallpaper = needTranslucentWindow && FrostedGlassPrefs.isShowWallpaper(activity);
 
         if (!force
                 && state.windowConfigured
                 && state.configuredEnabled == enabled
-                && state.configuredWallpaper == showWallpaper) {
+                && state.configuredTranslucent == needTranslucentWindow
+                && state.configuredWallpaper == showLiveWallpaper) {
             return;
         }
 
         if (Build.VERSION.SDK_INT >= 30) {
             try {
-                activity.setTranslucent(enabled);
+                activity.setTranslucent(needTranslucentWindow);
             } catch (Throwable ignored) {
             }
         }
 
-        window.setFormat(enabled ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE);
+        window.setFormat(needTranslucentWindow ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE);
         window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
 
-        if (showWallpaper) {
+        if (showLiveWallpaper) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
@@ -221,14 +231,15 @@ public final class FrostedGlassManager {
             } catch (Throwable ignored) {
             }
 
-            if (!state.blurApplied) {
+            if (needTranslucentWindow && !state.blurApplied) {
                 window.setBackgroundDrawable(createTransparentDrawable());
             }
         }
 
         state.windowConfigured = true;
         state.configuredEnabled = enabled;
-        state.configuredWallpaper = showWallpaper;
+        state.configuredTranslucent = needTranslucentWindow;
+        state.configuredWallpaper = showLiveWallpaper;
     }
 
     /**
@@ -258,10 +269,14 @@ public final class FrostedGlassManager {
         } catch (Throwable ignored) {
         }
 
-        // Ensure our BackgroundBlurDrawable stays attached to DecorView if the app replaced it.
+        // Ensure our backdrop stays attached to DecorView if the app replaced it.
         int radiusPx = FrostedGlassPrefs.getBlurRadius(activity);
         int glassTint = FrostedGlassPrefs.getTintColor(activity);
-        if (Build.VERSION.SDK_INT >= 31 && radiusPx > 0 && decor.isAttachedToWindow()) {
+        if (state.lockscreenDrawable != null) {
+            if (decor.getBackground() != state.lockscreenDrawable) {
+                decor.setBackground(state.lockscreenDrawable);
+            }
+        } else if (Build.VERSION.SDK_INT >= 31 && radiusPx > 0 && decor.isAttachedToWindow()) {
             if (!state.blurApplied || state.windowToken != decor.getWindowToken()) {
                 applyCompositorBlur(window, decor, radiusPx, glassTint, state, false);
             } else if (state.localLayerDrawable != null && decor.getBackground() != state.localLayerDrawable) {
@@ -273,7 +288,8 @@ public final class FrostedGlassManager {
         int opacityPercent = FrostedGlassPrefs.getOpacityPercent(activity);
         int surfaceAlpha = Math.round(opacityPercent * 255f / 100f);
         float density = activity.getResources().getDisplayMetrics().density;
-        frostViewHierarchy(decor, surfaceAlpha, density);
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        frostViewHierarchy(decor, surfaceAlpha, density, screenWidth);
     }
 
     private static void applyGlass(
@@ -309,18 +325,42 @@ public final class FrostedGlassManager {
         int opacityPercent = FrostedGlassPrefs.getOpacityPercent(activity);
         int surfaceAlpha = Math.round(opacityPercent * 255f / 100f);
 
-        if (Build.VERSION.SDK_INT >= 31 && radiusPx > 0 && decor.isAttachedToWindow()) {
-            applyCompositorBlur(window, decor, radiusPx, glassTint, state, forceSettingsReload);
-        } else if (radiusPx == 0 || Build.VERSION.SDK_INT < 31) {
-            if (state.blurApplied || forceSettingsReload || state.appliedTintColor != glassTint) {
+        // Mode 1 (Default): Pre-blurred Lock Screen / custom wallpaper bitmap (zero GPU lag!).
+        Drawable lockscreenBackdrop = FrostedGlassPrefs.isUseLockscreenWallpaper(activity)
+                ? FrostedGlassWallpaper.getBlurredBackdropDrawable(activity, radiusPx, glassTint)
+                : null;
+
+        if (lockscreenBackdrop != null) {
+            if (state.blurApplied) {
                 clearBlur(window, decor, state);
-                decor.setBackground(new ColorDrawable(glassTint));
+            }
+            if (forceSettingsReload
+                    || state.lockscreenDrawable == null
+                    || state.appliedRadiusPx != radiusPx
+                    || state.appliedTintColor != glassTint
+                    || decor.getBackground() != state.lockscreenDrawable) {
+                decor.setBackground(lockscreenBackdrop);
+                state.lockscreenDrawable = lockscreenBackdrop;
+                state.appliedRadiusPx = radiusPx;
                 state.appliedTintColor = glassTint;
+            }
+        } else {
+            state.lockscreenDrawable = null;
+            // Mode 2: Live Android 12+ compositor blur (Home screen wallpaper).
+            if (Build.VERSION.SDK_INT >= 31 && radiusPx > 0 && decor.isAttachedToWindow()) {
+                applyCompositorBlur(window, decor, radiusPx, glassTint, state, forceSettingsReload);
+            } else if (radiusPx == 0 || Build.VERSION.SDK_INT < 31) {
+                if (state.blurApplied || forceSettingsReload || state.appliedTintColor != glassTint) {
+                    clearBlur(window, decor, state);
+                    decor.setBackground(new ColorDrawable(glassTint));
+                    state.appliedTintColor = glassTint;
+                }
             }
         }
 
         float density = activity.getResources().getDisplayMetrics().density;
-        frostViewHierarchy(decor, surfaceAlpha, density);
+        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
+        frostViewHierarchy(decor, surfaceAlpha, density, screenWidth);
     }
 
     private static void clearBlur(Window window, View decor, ActivityGlassState state) {
@@ -345,6 +385,7 @@ public final class FrostedGlassManager {
         state.localBlurDrawable = null;
         state.localTintDrawable = null;
         state.localLayerDrawable = null;
+        state.lockscreenDrawable = null;
     }
 
     private static void applyCompositorBlur(
@@ -513,12 +554,13 @@ public final class FrostedGlassManager {
         return false;
     }
 
-    private static void frostViewHierarchy(View decor, int surfaceAlpha, float density) {
+    private static void frostViewHierarchy(View decor, int surfaceAlpha, float density, int screenWidth) {
         if (!(decor instanceof ViewGroup)) {
             return;
         }
         int minWidthPx = (int) (48f * density);
         int minHeightPx = (int) (24f * density);
+        int wideBackdropMinPx = Math.round(screenWidth * 0.6f);
 
         ViewGroup decorGroup = (ViewGroup) decor;
         for (int i = 0; i < decorGroup.getChildCount(); i++) {
@@ -537,7 +579,7 @@ public final class FrostedGlassManager {
                 continue;
             }
 
-            traverseAndFrost(child, 1, surfaceAlpha, minWidthPx, minHeightPx);
+            traverseAndFrost(child, 1, surfaceAlpha, minWidthPx, minHeightPx, wideBackdropMinPx);
         }
     }
 
@@ -546,7 +588,8 @@ public final class FrostedGlassManager {
             int depth,
             int surfaceAlpha,
             int minWidthPx,
-            int minHeightPx
+            int minHeightPx,
+            int wideBackdropMinPx
     ) {
         if (view == null
                 || depth > MAX_TRAVERSAL_DEPTH
@@ -560,6 +603,16 @@ public final class FrostedGlassManager {
                 || view instanceof TextureView
                 || view instanceof WebView
                 || view instanceof VideoView) {
+            return;
+        }
+
+        // Also frost wide plain View backdrops (common for top bars and screen backgrounds in Messenger/custom UIs).
+        if (view.getClass() == View.class) {
+            int width = view.getWidth();
+            int height = view.getHeight();
+            if ((width == 0 && height == 0) || (width >= wideBackdropMinPx && height >= minHeightPx)) {
+                frostContainerBackground(view, surfaceAlpha);
+            }
             return;
         }
 
@@ -583,7 +636,7 @@ public final class FrostedGlassManager {
                     targetAlpha = 255;
                 } else if (view.getId() == android.R.id.content) {
                     targetAlpha = 0;
-                } else if (depth <= 3 || isTopBarOrChrome) {
+                } else if (depth <= 4 || isTopBarOrChrome) {
                     targetAlpha = surfaceAlpha;
                 } else {
                     targetAlpha = Math.min(220, surfaceAlpha + 25);
@@ -599,7 +652,7 @@ public final class FrostedGlassManager {
             ViewGroup group = (ViewGroup) view;
             int childCount = group.getChildCount();
             for (int i = 0; i < childCount; i++) {
-                traverseAndFrost(group.getChildAt(i), depth + 1, surfaceAlpha, minWidthPx, minHeightPx);
+                traverseAndFrost(group.getChildAt(i), depth + 1, surfaceAlpha, minWidthPx, minHeightPx, wideBackdropMinPx);
             }
         }
     }
@@ -778,6 +831,7 @@ public final class FrostedGlassManager {
         private boolean scheduled;
         boolean windowConfigured;
         boolean configuredEnabled;
+        boolean configuredTranslucent;
         boolean configuredWallpaper;
         boolean blurApplied;
         int appliedRadiusPx;
@@ -786,6 +840,7 @@ public final class FrostedGlassManager {
         Drawable localBlurDrawable;
         ColorDrawable localTintDrawable;
         FrostedGlassLayerDrawable localLayerDrawable;
+        Drawable lockscreenDrawable;
 
         private final Runnable maintainRunnable = new Runnable() {
             @Override

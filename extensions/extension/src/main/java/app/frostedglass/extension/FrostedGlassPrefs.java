@@ -14,6 +14,7 @@ final class FrostedGlassPrefs {
     private static final String KEY_OPACITY_PERCENT = "opacity_percent";
     private static final String KEY_TINT_COLOR = "tint_color";
     private static final String KEY_SHOW_WALLPAPER = "show_wallpaper";
+    private static final String KEY_USE_LOCKSCREEN = "use_lockscreen_wallpaper";
     private static final String KEY_SHOW_FLOATING_BUTTON = "show_floating_button";
     private static final String KEY_BUTTON_Y_FRACTION = "button_y_fraction";
 
@@ -85,6 +86,14 @@ final class FrostedGlassPrefs {
         prefs(context).edit().putBoolean(KEY_SHOW_WALLPAPER, show).apply();
     }
 
+    static boolean isUseLockscreenWallpaper(Context context) {
+        return prefs(context).getBoolean(KEY_USE_LOCKSCREEN, true);
+    }
+
+    static void setUseLockscreenWallpaper(Context context, boolean useLockscreen) {
+        prefs(context).edit().putBoolean(KEY_USE_LOCKSCREEN, useLockscreen).apply();
+    }
+
     static boolean isShowFloatingButton(Context context) {
         return prefs(context).getBoolean(KEY_SHOW_FLOATING_BUTTON, true);
     }
@@ -110,6 +119,7 @@ final class FrostedGlassPrefs {
                 .putInt(KEY_OPACITY_PERCENT, DEFAULT_OPACITY_PERCENT)
                 .putInt(KEY_TINT_COLOR, DEFAULT_TINT_COLOR)
                 .putBoolean(KEY_SHOW_WALLPAPER, true)
+                .putBoolean(KEY_USE_LOCKSCREEN, true)
                 .putBoolean(KEY_SHOW_FLOATING_BUTTON, true)
                 .apply();
     }
