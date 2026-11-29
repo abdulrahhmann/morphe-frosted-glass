@@ -1,3 +1,9 @@
+## [1.3.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.2...v1.3.0) (2026-11-29)
+
+### ✨ New Features
+
+* add lock screen wallpaper frosted backdrop with zero-lag blur and wallpaper picker ([be51480](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/be51480d1149cb5efc721722929ad1e3ea398892))
+
 ## [1.2.2](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.1...v1.2.2) (2026-11-29)
 
 ### 🐛 Bug Fixes
