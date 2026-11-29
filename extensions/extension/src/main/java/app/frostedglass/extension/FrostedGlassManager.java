@@ -26,6 +26,8 @@ import android.widget.VideoView;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
+import app.frostedglass.extension.hub.UniversalHub;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
@@ -61,6 +63,24 @@ public final class FrostedGlassManager {
         }
 
         ensureHiddenApiAccess();
+
+        UniversalHub.ensureInstalled(application);
+        UniversalHub.registerTab(new UniversalHub.TabProvider() {
+            @Override
+            public String getTabTitle() {
+                return "Glass";
+            }
+
+            @Override
+            public int getOrder() {
+                return 10;
+            }
+
+            @Override
+            public View createContentView(Activity activity, Runnable refreshHub) {
+                return FrostedGlassControls.buildGlassTabView(activity, () -> refreshActivity(activity, true));
+            }
+        });
 
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
@@ -150,9 +170,6 @@ public final class FrostedGlassManager {
             }
 
             ActivityGlassState state = getOrCreateState(activity, decor);
-            Runnable liveRefresh = () -> applyGlass(activity, decor, state, true);
-            FrostedGlassControls.attachToActivity(activity, decor, liveRefresh);
-
             applyGlass(activity, decor, state, forceSettingsReload);
         } catch (Throwable ignored) {
         }
@@ -307,11 +324,6 @@ public final class FrostedGlassManager {
         Window window = activity.getWindow();
         if (window == null) {
             return;
-        }
-
-        if (forceSettingsReload && decor instanceof ViewGroup) {
-            Runnable liveRefresh = () -> applyGlass(activity, decor, state, true);
-            FrostedGlassControls.syncFloatingButton(activity, (ViewGroup) decor, liveRefresh);
         }
 
         boolean enabled = FrostedGlassPrefs.isEnabled(activity);
@@ -581,7 +593,7 @@ public final class FrostedGlassManager {
         ViewGroup decorGroup = (ViewGroup) decor;
         for (int i = 0; i < decorGroup.getChildCount(); i++) {
             View child = decorGroup.getChildAt(i);
-            if (child == null || child.getTag() == FrostedGlassControls.CONTROLS_VIEW_TAG) {
+            if (child == null || child.getTag() == UniversalHub.HUB_VIEW_TAG) {
                 continue;
             }
 
@@ -612,7 +624,7 @@ public final class FrostedGlassManager {
         if (view == null
                 || depth > MAX_TRAVERSAL_DEPTH
                 || view.getVisibility() == View.GONE
-                || view.getTag() == FrostedGlassControls.CONTROLS_VIEW_TAG) {
+                || view.getTag() == UniversalHub.HUB_VIEW_TAG) {
             return;
         }
 
@@ -832,7 +844,7 @@ public final class FrostedGlassManager {
     private static void traverseAndRestore(View view, int depth) {
         if (view == null
                 || depth > MAX_TRAVERSAL_DEPTH + 1
-                || view.getTag() == FrostedGlassControls.CONTROLS_VIEW_TAG) {
+                || view.getTag() == UniversalHub.HUB_VIEW_TAG) {
             return;
         }
         restoreSingleView(view);
