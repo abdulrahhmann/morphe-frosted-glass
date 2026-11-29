@@ -29,7 +29,7 @@ private fun parseArgbHex(input: String): Int {
 val universalFrostedGlassPatch = patch(
     name = "Universal frosted glass",
     description = "Applies a real-time frosted glass / translucent blur UI effect to any Android app (real blur requires Android 12+).",
-    default = true
+    default = false
 ) {
     // Omitting compatibleWith(...) makes this a universal Morphe patch applicable to any app.
     extendWith("extensions/frosted-glass.mpe")
