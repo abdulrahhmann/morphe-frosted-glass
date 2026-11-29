@@ -1,3 +1,13 @@
+## [1.1.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.0.0...v1.1.0) (2026-11-29)
+
+### ✨ New Features
+
+* use real BackgroundBlurDrawable compositor blur and frosted glass opacity ([975a47d](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/975a47d23c1bd2f01bf870de4d2f86a0a5551267))
+
+### 🐛 Bug Fixes
+
+* format patches-bundle.json for Morphe Manager [skip ci] ([9bf5a71](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/9bf5a712c2d78b39130e0543af03d22b8f74f025))
+
 ## 1.0.0 (2026-11-29)
 
 ### ✨ New Features
