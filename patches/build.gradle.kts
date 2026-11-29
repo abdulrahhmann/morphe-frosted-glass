@@ -14,8 +14,8 @@ group = "app.frostedglass"
 
 patches {
     about {
-        name = "Universal Frosted Glass Patch"
-        description = "Applies a customizable Android 12+ frosted glass / translucent blur UI effect to any Android app."
+        name = "Universal Frosted Glass & Ad Blocker Patches"
+        description = "Universal Morphe patches: real-time frosted glass UI with live in-app controls, and multi-layer universal ad blocker."
         source = "https://github.com/abdulrahhmann/morphe-frosted-glass"
         author = "abdulrahhmann"
         contact = "https://github.com/abdulrahhmann/morphe-frosted-glass/issues"
