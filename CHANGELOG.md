@@ -1,3 +1,9 @@
+## [1.5.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.4.0...v1.5.0) (2026-11-29)
+
+### ✨ New Features
+
+* add presets, wallpaper dimmer, dynamic accent, frosted grain, glass borders, and config copy/paste ([6be4ca2](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/6be4ca2e83ad466fdd1ad54d43bb04f8d556ac7a))
+
 ## [1.4.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.3.0...v1.4.0) (2026-11-29)
 
 ### ✨ New Features
