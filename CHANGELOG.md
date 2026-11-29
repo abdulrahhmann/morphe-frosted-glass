@@ -1,3 +1,9 @@
+## [1.4.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.3.0...v1.4.0) (2026-11-29)
+
+### ✨ New Features
+
+* add multi-layer universal ad blocker patch ([0d3a9d4](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/0d3a9d4b893578f82ff99a354a648b3d409ae116))
+
 ## [1.3.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.2.2...v1.3.0) (2026-11-29)
 
 ### ✨ New Features

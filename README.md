@@ -13,11 +13,11 @@ Click the button below, or manually add this repo URL to **Morphe Manager**: `ht
 ## Patches list
 
 <!-- PATCHES_START -->
-> **[v1.3.0](https://github.com/abdulrahhmann/morphe-frosted-glass/releases/tag/v1.3.0)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**1 patch** across **0 apps**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
+> **[v1.4.0](https://github.com/abdulrahhmann/morphe-frosted-glass/releases/tag/v1.4.0)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**2 patches** across **0 apps**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
 
 | # | App | Patches | Version | Package |
 |---|---|---|---|---|
-| 1 | [**Universal**](PATCHES.md#universal) | 1 | — | — |
+| 1 | [**Universal**](PATCHES.md#universal) | 2 | — | — |
 <!-- PATCHES_END -->
 
 ## Features
