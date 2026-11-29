@@ -1,3 +1,9 @@
+## [1.6.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.5.0...v1.6.0) (2026-11-29)
+
+### ✨ New Features
+
+* add unified tabbed Hub plus Speed Booster, Boot/Tracker Blocker, and Network Inspector patches ([018d0b6](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/018d0b68b3175be3964e29bc615b5ecc615b02cb))
+
 ## [1.5.0](https://github.com/abdulrahhmann/morphe-frosted-glass/compare/v1.4.0...v1.5.0) (2026-11-29)
 
 ### ✨ New Features
