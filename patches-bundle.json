@@ -1,7 +1,7 @@
 {
-  "created_at": "",
-  "description": "",
-  "download_url": "",
-  "signature_download_url": "",
-  "version": ""
+    "created_at":  "2026-11-29T07:43:12Z",
+    "description":  "## 1.0.0 (2026-11-29)\n\n### ✨ New Features\n\n* add universal frosted glass patch with blur level control ([e4a96da](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/e4a96da0c9145fe9961a7a537ab5b7b7ccd552fc))\n\n### 🐛 Bug Fixes\n\n* set universal patch default to false ([861fbf8](https://github.com/abdulrahhmann/morphe-frosted-glass/commit/861fbf89c70fa0fe76cf7f0f34e90b5bb6d160f8))\n",
+    "download_url":  "https://github.com/abdulrahhmann/morphe-frosted-glass/releases/download/v1.0.0/patches-1.0.0.mpp",
+    "signature_download_url":  "",
+    "version":  "v1.0.0"
 }
