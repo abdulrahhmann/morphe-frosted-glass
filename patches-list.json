@@ -1,5 +1,71 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "0.0.0",
-  "patches": []
+  "version": "1.0.0",
+  "patches": [
+    {
+      "name": "Universal frosted glass",
+      "description": "Applies a real-time frosted glass / translucent blur UI effect to any Android app (real blur requires Android 12+).",
+      "default": false,
+      "category": null,
+      "compatiblePackages": null,
+      "options": [
+        {
+          "key": "blurLevel",
+          "title": "Blur level (0-300 px)",
+          "description": "Controls the frosted glass blur intensity in pixels on Android 12+ (API 31+). Pick a preset or enter any custom value from 0 to 300.",
+          "required": true,
+          "type": "kotlin.Int",
+          "default": 64,
+          "values": {
+            "Off (0px - translucent only)": 0,
+            "Light (20px)": 20,
+            "Subtle (40px)": 40,
+            "Medium (64px)": 64,
+            "Strong (100px)": 100,
+            "Heavy (140px)": 140,
+            "Ultra (200px)": 200
+          }
+        },
+        {
+          "key": "glassTint",
+          "title": "Glass tint color",
+          "description": "Semi-transparent tint color in #AARRGGBB hex format layered over the blurred background.",
+          "required": true,
+          "type": "kotlin.String",
+          "default": "#8810141C",
+          "values": {
+            "Dark Frost": "#8810141C",
+            "Midnight Obsidian": "#A6080A0F",
+            "Light Frost": "#78F2F5FA",
+            "Warm Smoke": "#881A1614",
+            "Ocean Ice": "#800B1C2C",
+            "Clear Glass": "#33000000"
+          }
+        },
+        {
+          "key": "surfaceAlpha",
+          "title": "Surface opacity (0-255)",
+          "description": "Maximum opacity for opaque app container backgrounds so the frosted glass shows through. Use 255 to leave app view backgrounds untouched.",
+          "required": true,
+          "type": "kotlin.Int",
+          "default": 155,
+          "values": {
+            "Very transparent (100)": 100,
+            "Balanced (155)": 155,
+            "Subtle (205)": 205,
+            "Window only (255)": 255
+          }
+        },
+        {
+          "key": "showWallpaper",
+          "title": "Show wallpaper behind app",
+          "description": "Displays your home screen wallpaper blurred behind the app window.",
+          "required": true,
+          "type": "kotlin.Boolean",
+          "default": true,
+          "values": null
+        }
+      ]
+    }
+  ]
 }
